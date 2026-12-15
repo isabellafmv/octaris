@@ -106,12 +106,12 @@ async def test_send_line_reconnect_does_not_deadlock():
     manager._serial = None  # force the reconnect path
 
     with patch("backend.serial_manager.serial.Serial", return_value=fake):
-        response = await asyncio.wait_for(manager.send("G28"), timeout=2)
+        response = await asyncio.wait_for(manager.send("G1 X5"), timeout=2)
 
     assert response == "ok"
     assert manager.is_connected
     # (The temperature monitor's M155 queues up behind it.)
-    assert fake.log[:2] == [("write", "G28"), ("read", "ok")]
+    assert fake.log[:2] == [("write", "G1 X5"), ("read", "ok")]
     await manager.disconnect()
 
 
@@ -134,7 +134,7 @@ async def test_printer_event_after_automatic_reconnect():
     manager._serial = None  # force the reconnect path
 
     with patch("backend.serial_manager.serial.Serial", return_value=fake):
-        await manager.send("G28")
+        await manager.send("G1 X5")
 
     assert connected_ports == ["/dev/fake"]
     await manager.disconnect()

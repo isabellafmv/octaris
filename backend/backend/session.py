@@ -9,10 +9,11 @@ import logging
 import re
 import secrets
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import ValidationError
 
@@ -40,6 +41,7 @@ from backend.gcode_processor import (
 )
 from backend.history import PrintHistory
 from backend.limits import (
+    BedLimitError,
     Copy,
     LimitError,
     check_jog,
@@ -61,6 +63,7 @@ from backend.printer import (
     PrinterProfile,
     custom_profile,
 )
+from backend.program_store import ProgramStore, SavedProgram
 from backend.queue_worker import InvalidTransition, PrintStatus, QueueWorker
 from backend.schemas import (
     CalibrationEvent,
@@ -68,6 +71,7 @@ from backend.schemas import (
     Event,
     ExtrusionRateEvent,
     HeaterMode,
+    LoadedProgram,
     NozzleCalibration,
     PrinterEvent,
     PrinterProfileEvent,
@@ -77,11 +81,15 @@ from backend.schemas import (
     SettingsEvent,
     Snapshot,
     StatusEvent,
+    StepsPerMmEvent,
+    StepsPerMmMismatch,
+    StepsPerMmReport,
     WarningEvent,
 )
-from backend.serial_manager import SerialError, SerialManager, reply_temperatures
-from backend.settings import PrinterSettings, SettingsStore
+from backend.serial_manager import SerialError, SerialManager, firmware_name, reply_temperatures
+from backend.settings import SettingsStore
 from backend.slicer import PrintSettings, slice_model
+from backend.steps_per_mm import READ_COMMAND, Mismatch, describe, mismatches, parse_steps_per_mm
 from backend.temperature import TargetError, TemperatureStore
 
 logger = logging.getLogger(__name__)
@@ -89,11 +97,17 @@ logger = logging.getLogger(__name__)
 # Where uploaded models are written for the slicer
 DATA_DIR = Path(tempfile.gettempdir()) / "octaris"
 
+# Sends one line and returns the printer's reply: SerialManager.send, or
+# the send a reopen handler gets (see SerialManager.set_on_reopen)
+Send = Callable[[str], Awaitable[str]]
+
 # The longest jog, in mm either way (the jog panel's custom step)
 MAX_JOG_MM = 200.0
 # The feed rates a jog or Go to Origin may use, in mm/min
 MIN_JOG_FEED = 1.0
 MAX_JOG_FEED = 3000.0
+# How long to wait for the reply to M115 on connect (Marlin answers at once)
+FIRMWARE_TIMEOUT_S = 3.0
 
 
 def zero_axes(nozzle: NozzleSpec) -> frozenset[str]:
@@ -179,11 +193,13 @@ class StaleProgram(Exception):
 
 class GcodeEditError(Exception):
     """An edited program failed a check. `line` is the 1-based line it
-    failed on, if the problem is on one line."""
+    failed on, if the problem is on one line; `code` "bed_limits" if it
+    leaves the bed (which ignore_bed_limits overrides)."""
 
-    def __init__(self, message: str, line: int | None = None):
+    def __init__(self, message: str, line: int | None = None, code: str | None = None):
         super().__init__(message)
         self.line = line
+        self.code = code
 
 
 @dataclass
@@ -200,6 +216,11 @@ class LoadedPrint:
     # Sent exactly as uploaded ("Needs changes" off), so an edit gets the
     # upload's check_as_uploaded instead of the processed print's validation
     as_uploaded: bool = False
+    # Loaded in an earlier run of the backend (see ProgramStore)
+    restored: bool = False
+    # Loaded with "Print anyway" although it leaves the bed: its print
+    # start skips the bed check too. Never restored after a restart.
+    bed_limits_ignored: bool = False
 
 
 class PrinterSession:
@@ -212,6 +233,7 @@ class PrinterSession:
         publish: Callable[[dict[str, Any]], None],
         temperature: TemperatureStore,
         settings: SettingsStore,
+        programs: ProgramStore | None = None,
     ):
         self.config = config
         self.settings = settings
@@ -219,7 +241,10 @@ class PrinterSession:
         self._custom = self._load_custom()
         # The printer: its nozzles, bed limits and build volume. The one
         # last chosen in the app, or config.json's printer_profile.
-        self.profile = self.profiles.get(settings.printer.selected or "", config.profile)
+        self.profile = self.profiles.get(settings.printer.selected or "") or self.profiles[config.profile.id]
+        # The printer's steps/mm as last read back (None: not connected, or
+        # not read since)
+        self.steps_report: StepsPerMmReport | None = None
         self.serial = serial
         self.worker = worker
         self.history = history
@@ -234,9 +259,25 @@ class PrinterSession:
         # ids from those of an earlier run of the backend.
         self._loads = 0
         self._run_id = secrets.token_hex(4)
+        # The connected printer's firmware, from M115 ("Marlin 2.1.2.4")
+        self.firmware: str | None = None
+        # The loaded program, kept across restarts
+        self.programs = programs or ProgramStore()
+        # Why the program loaded last time wasn't restored, until another loads
+        self.restore_error: str | None = None
         serial.set_axes(self.profile.axes)
         worker.set_axes(self.profile.axes)
+        # A port the serial manager reopens by itself gets the steps/mm too,
+        # before the command that reopened it
+        serial.set_on_reopen(self._apply_steps_per_mm)
         self._check_channel_uses()
+        self._restore_program()
+
+    def _with_saved_option(self, profile: PrinterProfile) -> PrinterProfile:
+        saved = self.settings.printer.use_printer_steps.get(profile.id)
+        if saved is None or saved == profile.use_printer_steps:
+            return profile
+        return profile.model_copy(update={"use_printer_steps": saved})
 
     def _load_custom(self) -> PrinterProfile | None:
         saved = self.settings.printer.custom
@@ -295,6 +336,8 @@ class PrinterSession:
             settings=self.settings.current,
             printer=self.profile,
             nozzles=list(self.selected_nozzles),
+            firmware=self.firmware if self.serial.is_connected else None,
+            steps_per_mm=self.steps_report,
         )
 
     # --- printer profile --------------------------------------------------------
@@ -303,7 +346,8 @@ class PrinterSession:
     def profiles(self) -> dict[str, PrinterProfile]:
         """Every profile: config.json's (the built-in ones and any it adds)
         and the Custom one, once saved."""
-        profiles = dict(self.config.profiles)
+        # config.json's, with "Use the printer's own steps/mm" as changed in the app
+        profiles = {pid: self._with_saved_option(p) for pid, p in self.config.profiles.items()}
         if self._custom is not None:
             profiles[CUSTOM_PROFILE_ID] = self._custom
         return profiles
@@ -320,7 +364,7 @@ class PrinterSession:
         if profile is None:
             raise NotReady(f"Unknown printer profile {profile_id!r} (there are {', '.join(profiles)})")
         self._refuse_during_print()
-        if profile is self.profile:
+        if profile == self.profile:
             return profile
         try:
             self.settings.save_printer(self.settings.printer.model_copy(update={"selected": profile.id}))
@@ -337,11 +381,13 @@ class PrinterSession:
         base: str | None = None,
         bed: BedFields | None = None,
         steps_per_mm: float | None = None,
+        use_printer_steps: bool | None = None,
     ) -> PrinterProfile:
         """Save the Custom profile with these nozzles (left to right), bed
         limits and steps/mm (one value for every axis) and select it, kept
-        across restarts; a connected printer is sent the new M92. Its build
-        volume (and its bed and steps/mm, without `bed` or `steps_per_mm`)
+        across restarts; a connected printer is sent the new M92 (unless
+        it uses the printer's own steps/mm). Its build volume (and its bed,
+        steps/mm and use_printer_steps, where they are None)
         are `base`'s (a profile id: the one being edited, copied into
         Custom) or, without one, the Custom profile's so far (or the
         selected one's).
@@ -359,11 +405,14 @@ class PrinterSession:
             raise NotReady(f"A printer can have at most {MAX_NOZZLES} syringes")
         source = profiles[base] if base is not None else self._custom or self.profile
         try:
-            profile = custom_profile(source, nozzles, nozzle_offset_measured, bed, steps_per_mm)
+            profile = custom_profile(
+                source, nozzles, nozzle_offset_measured, bed, steps_per_mm, use_printer_steps
+            )
         except ValidationError as exc:
             raise NotReady(profile_errors(exc)) from exc
         self._refuse_during_print()
-        self.settings.save_printer(PrinterSettings(selected=CUSTOM_PROFILE_ID, custom=profile.model_dump()))
+        update = {"selected": CUSTOM_PROFILE_ID, "custom": profile.model_dump()}
+        self.settings.save_printer(self.settings.printer.model_copy(update=update))
         self._custom = profile
         await self._use_profile(profile)
         self._publish_profiles()
@@ -374,8 +423,10 @@ class PrinterSession:
         config.json has it). Raises Conflict during a print and OSError if
         settings.json can't be written."""
         self._refuse_during_print()
-        printess = self.config.profiles[DEFAULT_PROFILE]
-        self.settings.save_printer(PrinterSettings(selected=DEFAULT_PROFILE, custom=None))
+        printess = self._with_saved_option(self.config.profiles[DEFAULT_PROFILE])
+        self.settings.save_printer(
+            self.settings.printer.model_copy(update={"selected": DEFAULT_PROFILE, "custom": None})
+        )
         self._custom = None
         if self.profile.id != printess.id:
             await self._use_profile(printess)
@@ -385,7 +436,8 @@ class PrinterSession:
     async def _use_profile(self, profile: PrinterProfile) -> None:
         """Make `profile` the printer's: its axes are tracked, calibration
         and checkpoint are reset and the loaded print is unloaded, and a
-        connected printer is sent its steps/mm, for its axes."""
+        connected printer is sent its steps/mm, for its axes (unless it
+        uses the printer's own), and they are read back."""
         self.profile = profile
         self._calibration_nozzles = (profile.nozzles[0].id,)
         self.worker.invalidate_checkpoint("The printer profile was changed")
@@ -393,12 +445,49 @@ class PrinterSession:
         self.serial.set_axes(profile.axes)
         if self.loaded is not None:
             self.loaded = None
+            self.programs.clear()
             self._publish(StatusEvent(value="idle"))
         self.reset_calibration()
         self._publish(PrinterProfileEvent(printer=profile))
         self._check_channel_uses()
         if self.serial.is_connected:
-            await self._send_steps_per_mm()
+            await self._apply_steps_per_mm()
+        elif self.steps_report is not None:
+            # Read for another profile
+            self._set_steps_report(None)
+
+    async def set_use_printer_steps(self, profile_id: str, enabled: bool) -> PrinterProfile:
+        """Turn "Use the printer's own steps/mm" on or off for a profile,
+        kept across restarts (settings.json; the Custom profile's in the
+        profile itself). For the selected profile, a connected printer is
+        sent its M92 (turned off) or only read back (turned on), with a
+        warning if its values differ. Raises NotReady for an unknown id and
+        Conflict during a print."""
+        profile = self.profiles.get(profile_id)
+        if profile is None:
+            raise NotReady(f"Unknown printer profile {profile_id!r} (there are {', '.join(self.profiles)})")
+        self._refuse_during_print()
+        updated = profile.model_copy(update={"use_printer_steps": enabled})
+        printer = self.settings.printer
+        if profile_id == CUSTOM_PROFILE_ID:
+            self.settings.save_printer(printer.model_copy(update={"custom": updated.model_dump()}))
+            self._custom = updated
+        else:
+            saved = dict(printer.use_printer_steps)
+            # Only a change from the profile's default is kept, so the
+            # default (PRINTESS_2_USES_PRINTER_STEPS) applies otherwise
+            if enabled == self.config.profiles[profile_id].use_printer_steps:
+                saved.pop(profile_id, None)
+            else:
+                saved[profile_id] = enabled
+            self.settings.save_printer(printer.model_copy(update={"use_printer_steps": saved}))
+        if self.profile.id == profile_id:
+            self.profile = updated
+            self._publish(PrinterProfileEvent(printer=updated))
+        self._publish_profiles()
+        if self.profile.id == profile_id and self.serial.is_connected:
+            await self._apply_steps_per_mm()
+        return updated
 
     # --- lab firmware heater channels -----------------------------------------------
 
@@ -453,13 +542,81 @@ class PrinterSession:
     def _publish_profiles(self) -> None:
         self._publish(PrinterProfilesEvent(selected=self.profile.id, profiles=list(self.profiles.values())))
 
-    async def _send_steps_per_mm(self) -> None:
-        """M92 for X, Y and every axis of the profile: EEPROM is disabled on
-        the board, so it is sent on every connect."""
+    # --- steps/mm ---------------------------------------------------------------
+
+    async def _apply_steps_per_mm(self, send: Send | None = None) -> None:
+        """On every (re)connect and change of profile: M92 for X, Y and every
+        axis of the profile (EEPROM is disabled on the board, so Marlin
+        keeps an M92 only until it is powered off), unless the profile uses
+        the printer's own steps/mm; then read them back. A failure is
+        warned about rather than raised: the printer is still usable."""
+        send = send or self.serial.send
+        profile = self.profile
+        if not profile.use_printer_steps:
+            for command in profile.steps_per_mm_commands:
+                try:
+                    reply = await send(command)
+                except SerialError as exc:
+                    self._warn(f"Couldn't set the steps/mm on the printer ({command}): {exc}")
+                    break
+                if any(line.lower().startswith("error") for line in reply.splitlines()):
+                    self._warn(f"The printer refused the steps/mm ({command}): {reply}")
+        await self._read_steps_per_mm(send)
+
+    async def read_steps_per_mm(self) -> StepsPerMmReport:
+        """Read the printer's steps/mm back now (Refresh on Setup) and
+        compare them with the profile's, warning on a mismatch."""
+        if self.worker.status == PrintStatus.PRINTING:
+            raise Conflict("Pause the print first")
+        self._require_connection()
+        return await self._read_steps_per_mm()
+
+    async def _read_steps_per_mm(self, send: Send | None = None) -> StepsPerMmReport:
+        send = send or self.serial.send
         try:
-            await self.serial.send(self.profile.steps_per_mm_command)
-        except SerialError:
-            pass  # non-fatal — printer still usable
+            reply = await send(READ_COMMAND)
+        except SerialError as exc:
+            logger.warning("Couldn't read the steps/mm back: %s", exc)
+            report = self._steps_report(None, f"Couldn't read the steps/mm from the printer: {exc}")
+        else:
+            report = self._report_from_reply(reply)
+        self._set_steps_report(report)
+        return report
+
+    def _report_from_reply(self, reply: str) -> StepsPerMmReport:
+        reported = parse_steps_per_mm(reply)
+        if reported is None:
+            logger.info("The printer didn't report its steps/mm: %r", reply)
+            return self._steps_report(None, "The printer didn't report its steps/mm (no M92 in its reply)")
+        return self._steps_report(reported)
+
+    def _steps_report(self, reported: dict[str, float] | None, error: str | None = None) -> StepsPerMmReport:
+        profile = self.profile
+        expected = profile.expected_steps_per_mm
+        found = mismatches(expected, reported) if reported is not None else []
+        return StepsPerMmReport(
+            profile=profile.id,
+            use_printer_steps=profile.use_printer_steps,
+            expected=expected,
+            reported=reported,
+            mismatches=[
+                StepsPerMmMismatch(axis=m.axis, reported=m.reported, expected=m.expected) for m in found
+            ],
+            read_at=datetime.now(timezone.utc).isoformat(),
+            error=error,
+        )
+
+    def _set_steps_report(self, report: StepsPerMmReport | None) -> None:
+        """Keep and publish `report`, warning (in the app and the log) if
+        the printer's values differ from the profile's."""
+        self.steps_report = report
+        self._publish(StepsPerMmEvent(report=report))
+        if report is not None and report.mismatches:
+            self._warn(steps_mismatch_message(self.profile, report))
+
+    def _warn(self, message: str) -> None:
+        logger.warning(message)
+        self._publish(WarningEvent(message=message))
 
     # --- connection -----------------------------------------------------------
 
@@ -469,13 +626,38 @@ class PrinterSession:
             raise Conflict("Stop the print first")
 
     async def connect(self, port: str) -> None:
-        """Open `port`. Raises SerialError if it can't be opened."""
+        """Open `port`, read the firmware's name (M115) and remember the port
+        for next time (settings.json). Raises SerialError if it can't be
+        opened."""
         self._refuse_during_print()
         await self.serial.connect(port, self.config.baud_rate)
         self.worker.invalidate_checkpoint("The printer was reconnected")
-        await self._send_steps_per_mm()
+        self.firmware = await self._read_firmware()
+        self._remember_port(port)
         # on_event() resets the calibration
-        self._publish(PrinterEvent(connected=True, port=port))
+        self._publish(PrinterEvent(connected=True, port=port, firmware=self.firmware))
+        await self._apply_steps_per_mm()
+
+    async def _read_firmware(self) -> str | None:
+        """The firmware's name and version from its reply to M115, so a
+        wrong port is obvious; None if it doesn't answer or say."""
+        try:
+            reply = await self.serial.send("M115", timeout_s=FIRMWARE_TIMEOUT_S)
+        except SerialError:
+            logger.info("No reply to M115: firmware unknown")
+            return None
+        name = firmware_name(reply)
+        logger.info("Firmware: %s", name or "unknown")
+        return name
+
+    def _remember_port(self, port: str) -> None:
+        """Save `port` as the one to preselect next time (settings.json)."""
+        if self.settings.current.last_port == port:
+            return
+        try:
+            self.settings.save(self.settings.current.model_copy(update={"last_port": port}))
+        except OSError:
+            logger.exception("Couldn't save the last port")
 
     async def disconnect(self) -> None:
         self._refuse_during_print()
@@ -490,8 +672,11 @@ class PrinterSession:
         if event["type"] != "printer":
             return
         if not event["connected"]:
+            self.firmware = None
             # Stops a running print for good (the board may reset on reconnect).
             self.worker.connection_lost()
+            if self.steps_report is not None:
+                self._set_steps_report(None)
         # Opening or losing the port may reset the board, losing the G92 zero.
         self.reset_calibration()
 
@@ -501,7 +686,9 @@ class PrinterSession:
         # reopen the port either, hence `sending`.
         return not (self.worker.print_active or self.worker.sending)
 
-    def list_ports(self) -> list[dict[str, str]]:
+    def list_ports(self) -> list[dict[str, Any]]:
+        """Every serial port, known printer boards first; see
+        serial_manager.describe_ports."""
         return self.serial.list_ports()
 
     def _require_connection(self) -> None:
@@ -680,7 +867,15 @@ class PrinterSession:
         if reason:
             self.worker.invalidate_checkpoint(reason)
         self.worker.manual_command()
-        return await self.serial.send(line)
+        reply = await self.serial.send(line)
+        words = parse_words(line)
+        if words and words[0] == ("M", 92):
+            # The console's own M92: check what the printer uses now
+            if len(words) > 1:
+                await self._read_steps_per_mm()
+            else:
+                self._set_steps_report(self._report_from_reply(reply))
+        return reply
 
     async def set_temperature_target(
         self, sensor: str, target: float, direction: HeaterMode | None = None
@@ -763,14 +958,20 @@ class PrinterSession:
     # --- loading a print --------------------------------------------------------
 
     async def load_model(
-        self, filename: str, content: bytes, nozzles: Sequence[str] | None, settings: PrintSettings
+        self,
+        filename: str,
+        content: bytes,
+        nozzles: Sequence[str] | None,
+        settings: PrintSettings,
+        ignore_bed_limits: bool = False,
     ) -> ProcessedGcode:
         """Slice an STL model for the `nozzles` (ids) and load the result.
 
         Raises NotReady for an unknown nozzle, SlicingError or
-        GcodeValidationError if slicing fails, and LimitError if the model
-        can't fit on the bed with these nozzles (before slicing) or a
-        nozzle's copy of the print would leave it.
+        GcodeValidationError if slicing fails, and BedLimitError if the
+        model can't fit on the bed with these nozzles (before slicing) or a
+        nozzle's copy of the print would leave it, unless
+        `ignore_bed_limits` ("Print anyway").
         """
         ids = self.select_nozzles(nozzles)
         selected = self.profile.select(ids)
@@ -787,26 +988,39 @@ class PrinterSession:
                 max_feed=self.config.max_feed_mm_min,
                 build_volume=self.profile.build_volume,
                 axes=axes,
-                bed=self.profile.bed,
+                # The footprint check before slicing is a bed check too
+                bed=None if ignore_bed_limits else self.profile.bed,
             )
             start = start_state(gcode.start_position, axes.all)
-            check_path(self.profile.bed, gcode.lines, start, gcode.height_axes, copies_of(selected))
+            ignored = _check_bed(
+                lambda: check_path(
+                    self.profile.bed, gcode.lines, start, gcode.height_axes, copies_of(selected)
+                ),
+                ignore_bed_limits,
+                filename,
+            )
         except Exception:
             self._publish(StatusEvent(value="idle"))
             raise
-        self._load(LoadedPrint(gcode, filename, ids, "stl", settings))
+        self._load(LoadedPrint(gcode, filename, ids, "stl", settings, bed_limits_ignored=ignored))
         return gcode
 
     def load_gcode(
-        self, filename: str, raw: str, nozzles: Sequence[str] | None, needs_changes: bool = True
+        self,
+        filename: str,
+        raw: str,
+        nozzles: Sequence[str] | None,
+        needs_changes: bool = True,
+        ignore_bed_limits: bool = False,
     ) -> ProcessedGcode:
         """Load an uploaded G-code file for the `nozzles` (ids): post-processed
         if it `needs_changes`, otherwise exactly as uploaded, with warnings
         for what may print differently than intended.
 
-        Raises NotReady for an unknown nozzle, and GcodeValidationError or
-        LimitError if it can't be printed: converted, a file with tool
-        changes (T0/T1) is refused; sent as uploaded, it gets a warning.
+        Raises NotReady for an unknown nozzle, GcodeValidationError if it
+        can't be printed (converted, a file with tool changes (T0/T1) is
+        refused; sent as uploaded, it gets a warning) and BedLimitError if
+        it leaves the bed, unless `ignore_bed_limits` ("Print anyway").
         """
         ids = self.select_nozzles(nozzles)
         selected = self.profile.select(ids)
@@ -830,15 +1044,121 @@ class PrinterSession:
         # A converted print is checked from the zero point it starts at; a
         # lab file starts wherever the head is, so only at print start.
         start = start_state(gcode.start_position, axes.all)
-        check_path(self.profile.bed, gcode.lines, start, gcode.height_axes, copies_of(selected))
-        self._load(LoadedPrint(gcode, filename, ids, "gcode", as_uploaded=not needs_changes))
+        ignored = _check_bed(
+            lambda: check_path(self.profile.bed, gcode.lines, start, gcode.height_axes, copies_of(selected)),
+            ignore_bed_limits,
+            filename,
+        )
+        self._load(
+            LoadedPrint(
+                gcode, filename, ids, "gcode", as_uploaded=not needs_changes, bed_limits_ignored=ignored
+            )
+        )
         return gcode
 
     def _load(self, loaded: LoadedPrint, reason: str = "A new file was loaded") -> None:
+        """Make `loaded` the loaded program, and keep it for the next start."""
         self.worker.invalidate_checkpoint(reason)
         self.loaded = loaded
         self._loads += 1
+        self.restore_error = None
+        self.programs.save(
+            SavedProgram.of(
+                loaded.gcode,
+                filename=loaded.filename,
+                source=loaded.source,
+                settings=dict(loaded.settings),
+                nozzles=loaded.nozzles,
+                profile=self.profile.id,
+                edited=loaded.edited,
+                as_uploaded=loaded.as_uploaded,
+            )
+        )
         self._publish(StatusEvent(value="ready"))
+
+    def unload(self) -> None:
+        """Unload the loaded program ("Clear") and forget it for the next
+        start. Raises Conflict during a print."""
+        self._refuse_during_print()
+        self.worker.invalidate_checkpoint("The loaded program was cleared")
+        was_loaded = self.loaded is not None
+        self.loaded = None
+        self.restore_error = None
+        self.programs.clear()
+        if was_loaded:
+            self._publish(StatusEvent(value="idle"))
+
+    def _restore_program(self) -> None:
+        """Load the program loaded when the backend last stopped, unless it
+        doesn't fit the printer profile (then restore_error says why). Not
+        the calibration or a resume checkpoint: zero has to be set again."""
+        saved = self.programs.load()
+        if saved is None:
+            return
+        problem = self._restore_problem(saved)
+        if problem is not None:
+            self.restore_error = (
+                f"{saved.filename}, loaded when Octaris was last closed, wasn't loaded again: "
+                f"{problem} Load the file again."
+            )
+            logger.warning("%s", self.restore_error)
+            self.programs.clear()
+            return
+        settings = cast(
+            PrintSettings, {key: saved.settings.get(key) for key in PrintSettings.__annotations__}
+        )
+        self.loaded = LoadedPrint(
+            saved.gcode(self.profile.axes.all),
+            saved.filename,
+            self.select_nozzles(saved.nozzles),
+            saved.source,
+            settings if saved.source == "stl" else PrintSettings(),
+            edited=saved.edited,
+            as_uploaded=saved.as_uploaded,
+            restored=True,
+        )
+        self._loads += 1
+        logger.info("Restored the program loaded last time: %s", saved.filename)
+
+    def _restore_problem(self, saved: SavedProgram) -> str | None:
+        """Why a saved program can't be loaded with the printer profile now
+        selected, or None if it can."""
+        profile = self.profile
+        known = {n.id for n in profile.nozzles}
+        unknown = [nozzle for nozzle in saved.nozzles if nozzle not in known]
+        if unknown or not saved.nozzles or len(set(saved.nozzles)) != len(saved.nozzles):
+            has = ", ".join(n.id for n in profile.nozzles)
+            return (
+                f"it prints with the syringes {', '.join(saved.nozzles) or '(none)'}, and the "
+                f"{profile.name} has {has}."
+            )
+        missing = sorted({*saved.extrusion_axes, *saved.height_axes} - set(profile.axes.all))
+        if missing:
+            return f"it moves the axes {', '.join(missing)}, which the {profile.name} doesn't have."
+        return None
+
+    def program_info(self) -> LoadedProgram | None:
+        """The loaded program, for GET /gcode/program; None if none is."""
+        loaded, program_id = self.loaded, self.program_id
+        if loaded is None or program_id is None:
+            return None
+        gcode = loaded.gcode
+        return LoadedProgram(
+            status="ready",
+            filename=loaded.filename,
+            lines_total=len(gcode.lines),
+            time_estimate_s=gcode.time_estimate_s,
+            feed_log_entries=len(gcode.feed_log),
+            preview_lines=gcode.lines[:40],
+            edited=loaded.edited,
+            warnings=gcode.warnings,
+            bed_limits_ignored=loaded.bed_limits_ignored,
+            program_id=program_id,
+            nozzles=list(loaded.nozzles),
+            source=loaded.source,
+            needs_changes=None if loaded.source != "gcode" else not loaded.as_uploaded,
+            restored=loaded.restored,
+        )
 
     @property
     def program_id(self) -> str | None:
@@ -848,7 +1168,9 @@ class PrinterSession:
 
     # --- editing the loaded print -------------------------------------------------
 
-    async def replace_loaded_lines(self, text: str, program_id: str | None = None) -> ProcessedGcode:
+    async def replace_loaded_lines(
+        self, text: str, program_id: str | None = None, ignore_bed_limits: bool = False
+    ) -> ProcessedGcode:
         """Replace the loaded print's lines with `text`, an edited copy of
         them (as GET /gcode/loaded sends them, one line per line).
 
@@ -860,14 +1182,19 @@ class PrinterSession:
 
         Raises Conflict while a print is printing or paused, NotReady if
         nothing is loaded, StaleProgram if `program_id` is given and isn't
-        the loaded program's, and GcodeEditError if the edit fails a check.
+        the loaded program's, and GcodeEditError if the edit fails a check
+        (with code "bed_limits" if it leaves the bed, which
+        `ignore_bed_limits` overrides).
         """
         loaded = self._editable(program_id)
         # Half a million lines take a few seconds to check: off the event loop
-        gcode = await asyncio.to_thread(self._check_edit, loaded, split_lines(text))
+        gcode, ignored = await asyncio.to_thread(
+            self._check_edit, loaded, split_lines(text), ignore_bed_limits
+        )
         if self._editable(program_id) is not loaded:
             raise StaleProgram("Another file was loaded while the edit was checked")
-        self._load(replace(loaded, gcode=gcode, edited=True), "The loaded program was edited")
+        edited = replace(loaded, gcode=gcode, edited=True, restored=False, bed_limits_ignored=ignored)
+        self._load(edited, "The loaded program was edited")
         return gcode
 
     def _editable(self, program_id: str | None) -> LoadedPrint:
@@ -879,7 +1206,11 @@ class PrinterSession:
             raise StaleProgram("The loaded program has changed since the editor opened it")
         return self.loaded
 
-    def _check_edit(self, loaded: LoadedPrint, lines: list[str]) -> ProcessedGcode:
+    def _check_edit(
+        self, loaded: LoadedPrint, lines: list[str], ignore_bed_limits: bool = False
+    ) -> tuple[ProcessedGcode, bool]:
+        """The edited program, and whether it leaves the bed (allowed with
+        `ignore_bed_limits`). Raises GcodeEditError if a check fails."""
         old = loaded.gcode
         cmds = parse(lines)
         axes = self.profile.axes
@@ -908,10 +1239,14 @@ class PrinterSession:
             gcode.extrusion_axes, gcode.height_axes = moved_axes(cmds, axes)
 
         start = start_state(gcode.start_position, axes.all)
+        ignored = False
         try:
             check_path(self.profile.bed, lines, start, gcode.height_axes, self._copies(loaded.nozzles))
-        except LimitError as exc:
-            raise GcodeEditError(str(exc), exc.line) from exc
+        except BedLimitError as exc:
+            if not ignore_bed_limits:
+                raise GcodeEditError(str(exc), exc.line, exc.code) from exc
+            logger.warning("Bed limits ignored (Print anyway) for the edit of %s: %s", loaded.filename, exc)
+            ignored = True
 
         # Each plunger counts from where it is, a full syringe
         full = {**(gcode.start_position or {}), **dict.fromkeys(axes.plungers, 0.0)}
@@ -922,13 +1257,17 @@ class PrinterSession:
         except LimitError as exc:
             line = _plunger_overrun_line(lines, plungers, travel_mm, axes.plungers)
             raise GcodeEditError(str(exc), line) from exc
-        return gcode
+        return gcode, ignored
 
     # --- printing ---------------------------------------------------------------
 
-    async def start_print(self, wait_for_temperature: bool = False, from_origin: bool = False) -> int:
-        """Start the loaded print; returns its line count. Raises LimitError
-        if it would leave the bed or run a syringe empty. With
+    async def start_print(
+        self, wait_for_temperature: bool = False, from_origin: bool = False, ignore_bed_limits: bool = False
+    ) -> int:
+        """Start the loaded print; returns its line count. Raises
+        BedLimitError if it would leave the bed, unless `ignore_bed_limits`
+        ("Print anyway", for this print only; a program loaded that way
+        skips it too), and LimitError if it would run a syringe empty. With
         `wait_for_temperature`, its first line waits until every sensor
         with a target has held it (see QueueWorker.start). With
         `from_origin` (Restart), a file sent as uploaded also starts from
@@ -983,15 +1322,24 @@ class PrinterSession:
         # Each selected nozzle's copy of the path is checked, from where
         # the printer actually is
         copies = copies_of(selected)
+        bed = self.profile.bed
+        ignore = ignore_bed_limits or loaded.bed_limits_ignored
+        ignored = False
         travel: list[str] = []
         if target is not None:
             if moved(position, target):
                 travel = travel_moves(position, target)
-                check_path(self.profile.bed, travel, start_state(position, axes.all), heights, copies)
+                start = start_state(position, axes.all)
+                ignored |= _check_bed(
+                    lambda: check_path(bed, travel, start, heights, copies), ignore, loaded.filename
+                )
             position = {**position, **target}
 
         # Checked before load_gcode, which would drop a resumable checkpoint.
-        check_path(self.profile.bed, gcode.lines, start_state(position, axes.all), heights, copies)
+        start = start_state(position, axes.all)
+        ignored |= _check_bed(
+            lambda: check_path(bed, gcode.lines, start, heights, copies), ignore, loaded.filename
+        )
         # As it will be sent: the flow override scales every plunger's values.
         lines = [scale_flow(line, worker.flow_rate / 100.0, axes.plungers) for line in gcode.lines]
         needed = plunger_travel_needed(lines, start_state(position, axes.all), axes.plungers)
@@ -1019,6 +1367,7 @@ class PrinterSession:
             source=loaded.source,
             settings=loaded.settings,
             edited=loaded.edited,
+            bed_limits_ignored=ignored or loaded.bed_limits_ignored,
         )
         worker.start(start_position=position, wait_for_temperature=wait_for_temperature)
         return worker.lines_total
@@ -1048,6 +1397,36 @@ class PrinterSession:
         except BaseException:
             self.history.resume_failed()
             raise
+
+
+def _check_bed(check: Callable[[], None], ignore: bool, filename: str) -> bool:
+    """Run a bed limit check (one raising BedLimitError). With `ignore`
+    ("Print anyway") a failure is logged instead; returns whether it was."""
+    try:
+        check()
+    except BedLimitError as exc:
+        if not ignore:
+            raise
+        logger.warning("Bed limits ignored (Print anyway) for %s: %s", filename, exc)
+        return True
+    return False
+
+
+def steps_mismatch_message(profile: PrinterProfile, report: StepsPerMmReport) -> str:
+    """ "Steps/mm on the printer don't match the profile: U 800 (expected
+    3200). ..." and what to do about it."""
+    found = describe([Mismatch(m.axis, m.reported, m.expected) for m in report.mismatches])
+    message = f"Steps/mm on the printer don't match the profile: {found}."
+    if profile.use_printer_steps:
+        return (
+            f"{message} The {profile.name} uses the printer's own steps/mm, so Octaris doesn't send "
+            "M92: power-cycle the printer to get its built-in values back, or turn off "
+            '"Use the printer\'s own steps/mm" in Edit setup.'
+        )
+    return (
+        f"{message} Octaris sent the {profile.name}'s steps/mm (M92), but the printer reports other "
+        "values: check them before printing."
+    )
 
 
 def check_feed(what: str, feed_rate: float) -> None:

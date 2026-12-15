@@ -54,10 +54,12 @@ async def connect_virtual(client, **options) -> virtual_printer.VirtualPrinter:
 async def set_sensors(client, on: bool) -> None:
     resp = await client.put("/settings", json={"temperature_sensors": on})
     assert resp.status_code == 200
-    assert resp.json() == {
+    # last_port: the port connected on, if any
+    assert {key: value for key, value in resp.json().items() if key != "last_port"} == {
         "temperature_sensors": on,
         "temperature_protocol": None,
         "temperature_channels": {},
+        "gcode_needs_changes": {},
     }
 
 
@@ -77,11 +79,15 @@ async def test_off_by_default_and_kept_across_restarts(client, data_dir):
         "temperature_sensors": False,
         "temperature_protocol": None,
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     }
     assert (await client.get("/status")).json()["settings"] == {
         "temperature_sensors": False,
         "temperature_protocol": None,
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     }
 
     await set_sensors(client, True)
@@ -97,6 +103,8 @@ async def test_off_by_default_and_kept_across_restarts(client, data_dir):
         "temperature_sensors": True,
         "temperature_protocol": None,
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     }
     assert monitor() == "idle"
 
@@ -119,6 +127,8 @@ async def test_change_is_published(client):
         "temperature_sensors": True,
         "temperature_protocol": None,
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     } in published
     status = [e for e in published if e["type"] == "temperature_status"][-1]
     assert (status["state"], status["monitor"]) == ("disconnected", "idle")

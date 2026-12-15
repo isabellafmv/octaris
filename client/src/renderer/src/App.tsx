@@ -8,6 +8,7 @@ import { useScreenNavigation, type Screen } from './hooks/useScreenNavigation'
 import { Sidebar } from './components/Sidebar'
 import { TEMPERATURE_OFF_HINT } from './components/SensorsNotReporting'
 import { api } from './api'
+import { errorNotice, type ErrorNotice } from './printAnyway'
 
 const screenTitles: Record<Screen, string> = {
   setup: 'Setup',
@@ -46,18 +47,24 @@ function App(): React.JSX.Element {
       ? 'bg-primary'
       : 'bg-warning'
 
-  const [startError, setStartError] = useState<string | null>(null)
+  // A failed start, with "Print anyway" (this print only) if it left the bed
+  const [startError, setStartError] = useState<ErrorNotice | null>(null)
+  // The same for Restart, shown on the Monitor screen
+  const [restartError, setRestartError] = useState<ErrorNotice | null>(null)
 
-  const handleStartPrint = useCallback(async () => {
-    setStartError(null)
-    try {
-      await api.printStart()
-      navigate('print')
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to start print'
-      setStartError(msg)
-    }
-  }, [navigate])
+  const handleStartPrint = useCallback(
+    async function start(ignoreBedLimits = false): Promise<void> {
+      setStartError(null)
+      try {
+        await api.printStart(false, ignoreBedLimits)
+        setRestartError(null)
+        navigate('print')
+      } catch (e) {
+        setStartError(errorNotice(e, 'Failed to start print', () => start(true)))
+      }
+    },
+    [navigate]
+  )
 
   const handleBack = useCallback(() => {
     navigate('setup')
@@ -66,15 +73,18 @@ function App(): React.JSX.Element {
   }, [navigate, resetPrintState])
 
   // Restart goes back to the zero point (lift, X0 Y0, lower) and prints again
-  const handleRestart = useCallback(async () => {
-    setStartError(null)
-    try {
-      await api.printStart(true)
-      resetPrintState()
-    } catch (e) {
-      setStartError(e instanceof Error ? e.message : 'Failed to restart print')
-    }
-  }, [resetPrintState])
+  const handleRestart = useCallback(
+    async function restart(ignoreBedLimits = false): Promise<void> {
+      setRestartError(null)
+      try {
+        await api.printStart(true, ignoreBedLimits)
+        resetPrintState()
+      } catch (e) {
+        setRestartError(errorNotice(e, 'Failed to restart print', () => restart(true)))
+      }
+    },
+    [resetPrintState]
+  )
 
   // Leaving Monitor for Setup clears the finished print, like the overlay's Back button
   const handleNavigate = useCallback(
@@ -123,10 +133,11 @@ function App(): React.JSX.Element {
             <SetupScreen
               printerConnected={printerConnected}
               port={ws.port}
+              firmware={ws.firmware}
               calibratedNozzles={ws.calibratedNozzles}
               printStatus={ws.status}
               temperatureSensors={ws.temperatureSensors}
-              onStartPrint={handleStartPrint}
+              onStartPrint={() => void handleStartPrint()}
               externalError={startError}
               onClearExternalError={handleClearStartError}
             />
@@ -139,7 +150,9 @@ function App(): React.JSX.Element {
               extrusionRate={ws.extrusionRate}
               filename={filename}
               onBack={handleBack}
-              onRestart={handleRestart}
+              onRestart={() => void handleRestart()}
+              restartError={restartError}
+              onClearRestartError={() => setRestartError(null)}
               printerConnected={printerConnected}
               printError={ws.lastError}
               stopInfo={ws.stopInfo}

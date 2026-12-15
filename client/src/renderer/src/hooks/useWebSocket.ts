@@ -26,6 +26,8 @@ interface PrintState {
   // Whether the backend currently has a serial connection to the printer.
   printerConnected: boolean
   port: string | null
+  // The connected printer's firmware, from M115 ("Marlin 2.1.2.4")
+  firmware: string | null
   // Which nozzles are zeroed; whether that's enough depends on the selection
   calibratedNozzles: NozzleCalibration
   // The printer has temperature sensors (Setup); off, every temperature feature is
@@ -45,6 +47,7 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
     wsConnected: false,
     printerConnected: false,
     port: null,
+    firmware: null,
     calibratedNozzles: NO_NOZZLES,
     temperatureSensors: false,
     lastError: null,
@@ -78,7 +81,14 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
         return
       }
       // The printer profile goes to its own store, read where it's drawn
-      if (data.type === 'snapshot') usePrinter.getState().setProfile(data.printer)
+      if (data.type === 'snapshot') {
+        usePrinter.getState().setProfile(data.printer)
+        usePrinter.getState().setStepsReport(data.steps_per_mm ?? null)
+      }
+      if (data.type === 'steps_per_mm') {
+        usePrinter.getState().setStepsReport(data.report)
+        return
+      }
       if (data.type === 'printer_profile') {
         usePrinter.getState().setProfile(data.printer)
         return
@@ -117,7 +127,13 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
               }
             }
           case 'printer':
-            return { ...prev, printerConnected: data.connected, port: data.port }
+            return {
+              ...prev,
+              printerConnected: data.connected,
+              port: data.port,
+              // An automatic reconnect (same port) doesn't read it again
+              firmware: data.connected ? (data.firmware ?? prev.firmware) : null
+            }
           case 'snapshot': {
             const timeRemainingS =
               data.time_estimate_s != null && data.lines_total > 0
@@ -127,6 +143,7 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
               ...prev,
               printerConnected: data.printer_connected,
               port: data.port,
+              firmware: data.firmware ?? null,
               status: data.print_status,
               linesSent: data.lines_sent,
               linesTotal: data.lines_total,

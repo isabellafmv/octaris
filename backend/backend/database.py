@@ -77,6 +77,8 @@ _SESSION_COLUMNS = {
     "serial_log": "TEXT",
     # 1 if the program was changed in the G-code editor before printing
     "edited": "INTEGER NOT NULL DEFAULT 0",
+    # 1 if it was printed with "Print anyway": it left the bed limits
+    "bed_limits_ignored": "INTEGER NOT NULL DEFAULT 0",
 }
 
 PRINT_SETTING_KEYS = (
@@ -125,10 +127,27 @@ def create_session(
     source: str | None = None,
     settings: Mapping[str, object] | None = None,
     edited: bool = False,
+    bed_limits_ignored: bool = False,
 ) -> int:
     settings = settings or {}
-    columns = ["started_at", "filename", "syringe_config", "total_lines", "source", "edited"]
-    values: list[Any] = [_now(), filename, syringe_config, total_lines, source, int(edited)]
+    columns = [
+        "started_at",
+        "filename",
+        "syringe_config",
+        "total_lines",
+        "source",
+        "edited",
+        "bed_limits_ignored",
+    ]
+    values: list[Any] = [
+        _now(),
+        filename,
+        syringe_config,
+        total_lines,
+        source,
+        int(edited),
+        int(bed_limits_ignored),
+    ]
     for key in PRINT_SETTING_KEYS:
         columns.append(key)
         values.append(settings.get(key))
@@ -198,6 +217,7 @@ def list_sessions(conn: sqlite3.Connection, limit: int = 50) -> list[dict[str, A
         for s in sessions:
             s["completed"] = bool(s["completed"])
             s["edited"] = bool(s["edited"])
+            s["bed_limits_ignored"] = bool(s["bed_limits_ignored"])
             s["extrusion_events"] = []
         if by_id:
             placeholders = ", ".join("?" for _ in by_id)

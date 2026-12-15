@@ -42,7 +42,7 @@ async def test_gcode_send_blocked_while_printing(client):
     connect_fake_serial()
     set_status(PrintStatus.PRINTING)
 
-    resp = await client.post("/gcode/send", json={"line": "G28"})
+    resp = await client.post("/gcode/send", json={"line": "G1 X5"})
 
     assert resp.status_code == 409
     assert resp.json()["detail"] == "Pause the print first"
@@ -52,7 +52,7 @@ async def test_gcode_send_allowed_while_paused(client):
     connect_fake_serial()
     set_status(PrintStatus.PAUSED)
 
-    resp = await client.post("/gcode/send", json={"line": "G28"})
+    resp = await client.post("/gcode/send", json={"line": "G1 X5"})
 
     assert resp.status_code == 200
 

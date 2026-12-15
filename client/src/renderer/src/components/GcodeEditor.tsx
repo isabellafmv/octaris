@@ -12,6 +12,7 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { GcodeSaveError, api } from '../api'
+import { confirmPrintAnyway, leavesBed } from '../printAnyway'
 import {
   axisLetters,
   errorLine,
@@ -33,7 +34,8 @@ interface GcodeEditorProps {
 }
 
 type Load = { kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; message: string }
-type SaveError = { message: string; line: number | null }
+// leavesBed: the edit leaves the bed limits, which "Print anyway" overrides
+type SaveError = { message: string; line: number | null; leavesBed: boolean }
 
 // Full-screen editor for the loaded print's processed G-code. Saving sends
 // it back to the backend, which re-checks it; a rejected line is marked and
@@ -114,18 +116,22 @@ export function GcodeEditor({ filename, onSaved, onClose }: GcodeEditorProps): R
     }
   }, [])
 
-  const save = async (): Promise<void> => {
+  // ignoreBedLimits: "Print anyway", confirmed, for an edit that leaves the bed
+  const save = async (ignoreBedLimits = false): Promise<void> => {
     const view = viewRef.current
     if (!view || saving) return
     setSaving(true)
     setSaveError(null)
     view.dispatch({ effects: setErrorLine.of(null) })
     try {
-      onSaved(await api.saveLoadedGcode(view.state.doc.toString(), etagRef.current))
+      onSaved(
+        await api.saveLoadedGcode(view.state.doc.toString(), etagRef.current, ignoreBedLimits)
+      )
     } catch (e) {
       const errors = e instanceof GcodeSaveError ? e.errors : []
       const line = errors.find((err) => err.line != null)?.line ?? null
-      setSaveError({ message: e instanceof Error ? e.message : String(e), line })
+      const message = e instanceof Error ? e.message : String(e)
+      setSaveError({ message, line, leavesBed: leavesBed(e) })
       if (line != null) {
         view.dispatch({ effects: setErrorLine.of(line) })
         goToLine(view, line)
@@ -256,6 +262,20 @@ export function GcodeEditor({ filename, onSaved, onClose }: GcodeEditorProps): R
               className="shrink-0 text-xs font-semibold underline"
             >
               Show line {saveError.line.toLocaleString()}
+            </button>
+          )}
+          {saveError.leavesBed && (
+            <button
+              onClick={() =>
+                void confirmPrintAnyway({
+                  message: saveError.message,
+                  printAnyway: () => save(true)
+                })
+              }
+              disabled={saving}
+              className="shrink-0 px-3 py-1 rounded-lg text-xs font-semibold text-white disabled:opacity-40 bg-danger-strong"
+            >
+              Print anyway
             </button>
           )}
           <button

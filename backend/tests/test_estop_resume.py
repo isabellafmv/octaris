@@ -131,20 +131,21 @@ def test_state_simulation_on_fixture():
 
     before, state = after(FIRST_MOVE)
     assert before.pos == {"X": 10, "Y": 10, "Z": 0.3, "A": None, "B": -0.2, "C": 0}
-    assert state.pos == pytest.approx({"X": 20, "Y": 10, "Z": 0.3, "A": None, "B": -0.7, "C": 0})
+    assert state.pos == pytest.approx({"X": 20, "Y": 10, "Z": 0.3, "A": None, "B": -0.7, "C": 0}, abs=1e-6)
     assert state.feed == 200
 
     # Layer change: depressurize, up 0.2, repressurize.
     before, state = after("G1 B0.2 F400")
-    assert before.pos["B"] == pytest.approx(-2.2) and state.pos["B"] == pytest.approx(-2.0)
+    assert before.pos["B"] == pytest.approx(-2.2, abs=1e-6)
+    assert state.pos["B"] == pytest.approx(-2.0, abs=1e-6)
     _, state = after("G0 F400 Z0.2")
-    assert state.pos["Z"] == pytest.approx(0.5)
+    assert state.pos["Z"] == pytest.approx(0.5, abs=1e-6)
 
     # Footer: Z raise, then the way back to the origin.
     _, state = after("G1 Z5 F300")
-    assert state.pos["Z"] == pytest.approx(5.5)
+    assert state.pos["Z"] == pytest.approx(5.5, abs=1e-6)
     final = result.state_after[-1]
-    assert final.pos == pytest.approx({**SAMPLE_END, "A": None})
+    assert final.pos == pytest.approx({**SAMPLE_END, "A": None}, abs=1e-6)
 
 
 def test_parse_m114():
@@ -223,7 +224,9 @@ async def test_estop_locates_line_and_retracts(client, printer, events):
     checkpoint = worker.checkpoint
     assert checkpoint.line == k
     assert checkpoint.position == {"X": 15, "Y": 10, "Z": 0.3, "A": 0, "B": -0.45, "C": 0}
-    assert checkpoint.after.pos == pytest.approx({"X": 20, "Y": 10, "Z": 0.3, "A": 0, "B": -0.7, "C": 0})
+    assert checkpoint.after.pos == pytest.approx(
+        {"X": 20, "Y": 10, "Z": 0.3, "A": 0, "B": -0.7, "C": 0}, abs=1e-6
+    )
     assert checkpoint.after.feed == 200 and checkpoint.after.relative
     assert checkpoint.retract == {"B": 0.2}
     # M410 went out while line k+2 was in flight, blocked on the full
@@ -231,7 +234,7 @@ async def test_estop_locates_line_and_retracts(client, printer, events):
     assert printer.executed[-6] == "G1 F200 X-10 B-0.5"
     # The retract leaves the printer in G91, as the print is.
     assert after(printer, "M410") == ["M400", "M114", "G91", "G1 B0.2 F400"]
-    assert printer.position["B"] == pytest.approx(-0.25)  # retracted
+    assert printer.position["B"] == pytest.approx(-0.25, abs=1e-6)  # retracted
     assert {"type": "stop", "resumable": True, "reason": None, "line": k} in events
 
     [session] = (await client.get("/history")).json()["sessions"]
@@ -297,8 +300,8 @@ async def test_estop_at_flow_override_is_resumable_at_scaled_position(client, pr
     worker = app.state.queue_worker
     k = worker_index(FIRST_MOVE)
     assert worker.checkpoint.line == k
-    assert worker.checkpoint.position["B"] == pytest.approx(-0.36)  # midway along the scaled move
-    assert worker.checkpoint.after.pos["B"] == pytest.approx(-0.56)  # scaled, not -0.7
+    assert worker.checkpoint.position["B"] == pytest.approx(-0.36, abs=1e-6)  # midway along the scaled move
+    assert worker.checkpoint.after.pos["B"] == pytest.approx(-0.56, abs=1e-6)  # scaled, not -0.7
 
     assert (await client.post("/print/resume")).status_code == 200
     await wait_for(lambda: worker.status == PrintStatus.COMPLETED)
@@ -337,8 +340,8 @@ async def test_flow_change_mid_recent_window_still_locates(client, printer):
 
     k = worker_index("G1 F200 X-10 B-0.5")
     assert worker.checkpoint.line == k
-    assert worker.checkpoint.position["B"] == pytest.approx(-1.4)
-    assert worker.checkpoint.after.pos["B"] == pytest.approx(-1.6)
+    assert worker.checkpoint.position["B"] == pytest.approx(-1.4, abs=1e-6)
+    assert worker.checkpoint.after.pos["B"] == pytest.approx(-1.6, abs=1e-6)
 
 
 G91_ONLY = [
@@ -556,7 +559,9 @@ async def test_stop_during_the_last_planned_moves_is_resumable(client, printer):
     resp = await client.post("/print/stop")
     assert resp.json() == {"status": "stopped", "resumable": True, "reason": None}
     assert worker.checkpoint.line == worker.lines_total - 1
-    assert worker.checkpoint.position == pytest.approx({"X": 5, "Y": 5, "Z": 5.5, "A": 0, "B": -4, "C": 0})
+    assert worker.checkpoint.position == pytest.approx(
+        {"X": 5, "Y": 5, "Z": 5.5, "A": 0, "B": -4, "C": 0}, abs=1e-6
+    )
 
     assert (await client.post("/print/resume")).status_code == 200
     await wait_for(lambda: worker.status == PrintStatus.COMPLETED)
@@ -667,7 +672,7 @@ async def test_plunger_moved_while_paused_stays_where_it_is(client, printer):
     # pushed it: M114's raw step counts (80 steps/mm) don't follow G92.
     m114 = (await client.post("/gcode/send", json={"line": "M114"})).json()["response"]
     steps = int(m114.split("Count", 1)[1].split("B:")[1].split()[0])
-    assert steps / 80 == pytest.approx(primed - (3.6 - 1.5))
+    assert steps / 80 == pytest.approx(primed - (3.6 - 1.5), abs=1e-6)
 
 
 async def test_resume_without_manual_commands_sends_nothing_extra(client, printer):

@@ -6,10 +6,12 @@ from pydantic import BaseModel
 
 from backend.routers import get_session
 from backend.schemas import (
+    ClearProgramResponse,
     GcodeEditErrorResponse,
     GcodeEditResult,
     GcodeLineError,
     GcodeSendResponse,
+    ProgramResponse,
     SerialLogResponse,
 )
 from backend.session import GcodeEditError, PrinterSession, StaleProgram
@@ -84,6 +86,7 @@ async def replace_loaded_gcode(
     request: Request,
     response: Response,
     if_match: str | None = Header(None),
+    ignore_bed_limits: bool = False,
     session: PrinterSession = Depends(get_session),
 ):
     """Replace the loaded print's lines with the request body (text/plain,
@@ -91,7 +94,9 @@ async def replace_loaded_gcode(
 
     The edit is validated, simulated and checked against the bed limits and
     the syringe travel; if it fails, nothing changes and the 422 body says
-    which line. With If-Match, it is only applied to that program."""
+    which line (code "bed_limits" if it leaves the bed: saved again with
+    ?ignore_bed_limits=true, "Print anyway", it is kept). With If-Match, it
+    is only applied to that program."""
     if session.loaded is None:
         raise HTTPException(status_code=404, detail="No print loaded")
     # The program the edit was made to: checked again once the edit is
@@ -104,13 +109,17 @@ async def replace_loaded_gcode(
 
     text = (await request.body()).decode("utf-8", errors="replace")
     try:
-        gcode = await session.replace_loaded_lines(text, expected)
+        gcode = await session.replace_loaded_lines(text, expected, ignore_bed_limits)
     except StaleProgram as exc:
         raise HTTPException(status_code=412, detail=str(exc)) from exc
     except GcodeEditError as exc:
         error = GcodeLineError(line=exc.line, message=str(exc))
-        body = GcodeEditErrorResponse(detail=str(exc), errors=[error])
-        return JSONResponse(status_code=422, content=body.model_dump())
+        body = GcodeEditErrorResponse.model_validate(
+            {"detail": str(exc), "errors": [error], "code": exc.code}
+        ).model_dump()
+        if body["code"] is None:
+            del body["code"]
+        return JSONResponse(status_code=422, content=body)
 
     assert session.loaded is not None and session.program_id is not None
     response.headers["ETag"] = _etag(session.program_id)
@@ -123,5 +132,26 @@ async def replace_loaded_gcode(
         preview_lines=gcode.lines[:40],
         edited=True,
         warnings=gcode.warnings,
+        bed_limits_ignored=session.loaded.bed_limits_ignored,
         program_id=session.program_id,
     )
+
+
+@router.delete(
+    "/gcode/loaded",
+    response_model=ClearProgramResponse,
+    responses={409: {"description": "A print is printing or paused"}},
+)
+async def clear_loaded_gcode(session: PrinterSession = Depends(get_session)):
+    """Unload the loaded program ("Clear"): it isn't loaded again at the
+    next start either."""
+    session.unload()
+    return {"status": "idle"}
+
+
+@router.get("/gcode/program", response_model=ProgramResponse)
+async def get_program(session: PrinterSession = Depends(get_session)):
+    """The loaded program (null if none): its name, syringes, preview lines
+    and whether it was restored from the last session. restore_error says
+    why the program loaded last time wasn't loaded again, if it wasn't."""
+    return ProgramResponse(program=session.program_info(), restore_error=session.restore_error)

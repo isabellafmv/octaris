@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react'
+import { ErrorBanner } from '../components/ErrorBanner'
 import { ExtrusionSlider } from '../components/ExtrusionSlider'
 import { PrintOverlay } from '../components/PrintOverlay'
 import { api } from '../api'
+import type { ErrorNotice } from '../printAnyway'
 import type { PrintStatus, StopInfo } from '../types'
 
 interface PrintScreenProps {
@@ -13,6 +15,9 @@ interface PrintScreenProps {
   filename: string | null
   onBack: () => void
   onRestart: () => void
+  // A failed Restart, with "Print anyway" if it left the bed
+  restartError: ErrorNotice | null
+  onClearRestartError: () => void
   printerConnected: boolean
   printError: { id: number; message: string } | null
   stopInfo: StopInfo
@@ -104,6 +109,8 @@ export function PrintScreen({
   filename,
   onBack,
   onRestart,
+  restartError,
+  onClearRestartError,
   printError,
   stopInfo
 }: PrintScreenProps): React.JSX.Element {
@@ -154,6 +161,9 @@ export function PrintScreen({
               &times;
             </button>
           </div>
+        )}
+        {restartError && (
+          <ErrorBanner notice={restartError} onClose={onClearRestartError} className="mx-6 mt-4" />
         )}
 
         {/* Header */}

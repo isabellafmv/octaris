@@ -1,7 +1,5 @@
-import { useEffect } from 'react'
 import { SerialLog } from '../components/SerialLog'
 import { GcodeInput } from '../components/GcodeInput'
-import { api } from '../api'
 import { useSerialLog } from '../stores/serialLog'
 import type { PrintStatus } from '../types'
 
@@ -16,23 +14,13 @@ export function TakeOverScreen({
   printStatus,
   onBack
 }: TakeOverScreenProps): React.JSX.Element {
+  // Every line since this window opened: the store collects them from the
+  // websocket whichever screen is open. The backend's own buffer
+  // (GET /gcode/log) isn't read: it outlives the window (on macOS closing
+  // the window leaves the backend running) and would bring back the lines
+  // of an earlier session, and those a Clear removed.
   const entries = useSerialLog((s) => s.entries)
   const clear = useSerialLog((s) => s.clear)
-
-  // Backfill lines logged before this screen was opened
-  useEffect(() => {
-    let cancelled = false
-    api
-      .getSerialLog(200)
-      .then(({ entries }) => {
-        if (cancelled || entries.length === 0) return
-        useSerialLog.getState().setEntries(entries)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [])
 
   return (
     <div className="flex flex-col h-full bg-surface text-text">

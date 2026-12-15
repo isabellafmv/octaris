@@ -6,7 +6,19 @@ type Schemas = components['schemas']
 
 export type PrintStatus = Schemas['StatusEvent']['value']
 
+// A serial port, labelled; group "printer" (a known board), "usb" or "other"
 export type PortInfo = Schemas['PortInfo']
+export type PortGroup = PortInfo['group']
+// GET /ports: every port, and the one that last connected
+export type PortsResponse = Schemas['PortsResponse']
+// GET /gcode/program: the loaded program (restored from the last session?)
+export type LoadedProgram = Schemas['LoadedProgram']
+export type ProgramResponse = Schemas['ProgramResponse']
+// "bed_limits": the print leaves the bed, which "Print anyway" overrides
+export type ErrorCode = NonNullable<Schemas['ErrorResponse']['code']>
+// The file types whose "Needs changes" choice is remembered (the backend's
+// GcodeKind; the generated type of the settings map has plain string keys)
+export type GcodeKind = 'txt' | 'gcode'
 export type SerialLogEntry = Schemas['SerialLogEntry']
 export type UploadResult = Schemas['UploadResult']
 // PUT /gcode/loaded: the edited program, with its new id (the GET's ETag)
@@ -59,6 +71,10 @@ export type CalibrationEvent = Schemas['CalibrationEvent']
 export type PrinterProfileEvent = Schemas['PrinterProfileEvent']
 // The list of profiles changed (the Custom profile was saved or reset)
 export type PrinterProfilesEvent = Schemas['PrinterProfilesEvent']
+// The steps/mm the printer reported (a bare M92) against the profile's
+export type StepsPerMmReport = Schemas['StepsPerMmReport']
+// They were read back; report is null once the printer disconnects
+export type StepsPerMmEvent = Schemas['StepsPerMmEvent']
 export type PrintEndEvent = Schemas['PrintEndEvent']
 export type PrintResumedEvent = Schemas['PrintResumedEvent']
 export type WsEvent = Schemas['WsEvent']

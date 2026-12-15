@@ -28,7 +28,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Ports */
+        /**
+         * List Ports
+         * @description Every serial port, none hidden: known printer boards first, then
+         *     other USB serial ports, then the rest. Ports aren't opened to tell.
+         */
         get: operations["list_ports_ports_get"];
         put?: never;
         post?: never;
@@ -375,9 +379,38 @@ export interface paths {
          *
          *     The edit is validated, simulated and checked against the bed limits and
          *     the syringe travel; if it fails, nothing changes and the 422 body says
-         *     which line. With If-Match, it is only applied to that program.
+         *     which line (code "bed_limits" if it leaves the bed: saved again with
+         *     ?ignore_bed_limits=true, "Print anyway", it is kept). With If-Match, it
+         *     is only applied to that program.
          */
         put: operations["replace_loaded_gcode_gcode_loaded_put"];
+        post?: never;
+        /**
+         * Clear Loaded Gcode
+         * @description Unload the loaded program ("Clear"): it isn't loaded again at the
+         *     next start either.
+         */
+        delete: operations["clear_loaded_gcode_gcode_loaded_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/gcode/program": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Program
+         * @description The loaded program (null if none): its name, syringes, preview lines
+         *     and whether it was restored from the last session. restore_error says
+         *     why the program loaded last time wasn't loaded again, if it wasn't.
+         */
+        get: operations["get_program_gcode_program_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -578,10 +611,78 @@ export interface paths {
          * @description Select another printer profile, kept across restarts (settings.json;
          *     until one is chosen in the app, config.json's printer_profile is used).
          *     Resets the calibration and any resume checkpoint, unloads the loaded
-         *     print, and sends a connected printer the profile's steps/mm (M92).
-         *     Refused during a print.
+         *     print, and sends a connected printer the profile's steps/mm (M92;
+         *     not for a profile that uses the printer's own), then reads them back,
+         *     with a warning event if they differ. Refused during a print.
          */
         put: operations["select_printer_printer_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/steps-per-mm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Steps Per Mm
+         * @description The printer's steps/mm as last read back, against the selected
+         *     profile's; null while not connected. Sends nothing.
+         */
+        get: operations["get_steps_per_mm_printer_steps_per_mm_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/steps-per-mm/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Steps Per Mm
+         * @description Read the printer's steps/mm back now (a bare M92) and compare them
+         *     with the selected profile's; a mismatch also sends a warning event.
+         *     400 when not connected, 409 while printing.
+         */
+        post: operations["read_steps_per_mm_printer_steps_per_mm_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/use-printer-steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Use Printer Steps
+         * @description Turn "Use the printer's own steps/mm" on or off for a profile (built
+         *     in, or Custom): on, Octaris never sends it M92 and only reads the
+         *     values back. Kept in settings.json. For the selected profile a
+         *     connected printer is sent its M92 (off) or only read back (on).
+         *     Refused during a print.
+         */
+        put: operations["set_use_printer_steps_printer_use_printer_steps_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -804,6 +905,14 @@ export interface components {
             /** Max */
             max: number;
         };
+        /** ClearProgramResponse */
+        ClearProgramResponse: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "idle";
+        };
         /** ConnectRequest */
         ConnectRequest: {
             /** Port */
@@ -840,6 +949,8 @@ export interface components {
             bed?: components["schemas"]["BedFields"] | null;
             /** Steps Per Mm */
             steps_per_mm?: number | null;
+            /** Use Printer Steps */
+            use_printer_steps?: boolean | null;
         };
         /** DisconnectResponse */
         DisconnectResponse: {
@@ -848,6 +959,19 @@ export interface components {
              * @constant
              */
             status: "disconnected";
+        };
+        /**
+         * ErrorResponse
+         * @description The body of every 4xx/5xx response.
+         */
+        ErrorResponse: {
+            /** Detail */
+            detail: string;
+            /**
+             * Code
+             * @default null
+             */
+            code?: "bed_limits" | null;
         };
         /** ExtrusionChange */
         ExtrusionChange: {
@@ -888,6 +1012,8 @@ export interface components {
             detail: string;
             /** Errors */
             errors: components["schemas"]["GcodeLineError"][];
+            /** Code */
+            code?: "bed_limits" | null;
         };
         /**
          * GcodeEditResult
@@ -920,6 +1046,11 @@ export interface components {
              * @default []
              */
             warnings?: string[];
+            /**
+             * Bed Limits Ignored
+             * @default false
+             */
+            bed_limits_ignored?: boolean;
             /** Program Id */
             program_id: string;
         };
@@ -990,6 +1121,55 @@ export interface components {
             axes: string[];
             /** Distance */
             distance: number;
+        };
+        /**
+         * LoadedProgram
+         * @description The loaded program, as GET /gcode/program describes it.
+         */
+        LoadedProgram: {
+            /**
+             * Status
+             * @constant
+             */
+            status: "ready";
+            /** Filename */
+            filename: string;
+            /** Lines Total */
+            lines_total: number;
+            /** Time Estimate S */
+            time_estimate_s: number | null;
+            /** Feed Log Entries */
+            feed_log_entries: number;
+            /** Preview Lines */
+            preview_lines: string[];
+            /**
+             * Edited
+             * @default false
+             */
+            edited?: boolean;
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings?: string[];
+            /**
+             * Bed Limits Ignored
+             * @default false
+             */
+            bed_limits_ignored?: boolean;
+            /** Program Id */
+            program_id: string;
+            /** Nozzles */
+            nozzles: string[];
+            /** Source */
+            source: ("stl" | "gcode") | null;
+            /** Needs Changes */
+            needs_changes: boolean | null;
+            /**
+             * Restored
+             * @default false
+             */
+            restored?: boolean;
         };
         /**
          * NozzleFields
@@ -1076,17 +1256,32 @@ export interface components {
              */
             status: "paused";
         };
-        /** PortInfo */
+        /**
+         * PortInfo
+         * @description A serial port. Every port the computer has is listed, none hidden:
+         *     known printer boards first, then other USB serial ports, then the rest.
+         */
         PortInfo: {
             /** Device */
             device: string;
             /** Description */
             description: string;
+            /** Label */
+            label: string;
+            /** Likely Printer */
+            likely_printer: boolean;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "printer" | "usb" | "other";
         };
         /** PortsResponse */
         PortsResponse: {
             /** Ports */
             ports: components["schemas"]["PortInfo"][];
+            /** Last Port */
+            last_port?: string | null;
         };
         /**
          * PrintSession
@@ -1132,6 +1327,11 @@ export interface components {
              * @default false
              */
             edited?: boolean;
+            /**
+             * Bed Limits Ignored
+             * @default false
+             */
+            bed_limits_ignored?: boolean;
             /** Serial Log */
             serial_log?: string | null;
             /** Extrusion Events */
@@ -1149,6 +1349,11 @@ export interface components {
              * @default false
              */
             from_origin?: boolean;
+            /**
+             * Ignore Bed Limits
+             * @default false
+             */
+            ignore_bed_limits?: boolean;
         };
         /** PrintStartResponse */
         PrintStartResponse: {
@@ -1203,6 +1408,11 @@ export interface components {
              * @default 800
              */
             steps_per_mm?: number;
+            /**
+             * Use Printer Steps
+             * @default false
+             */
+            use_printer_steps?: boolean;
         };
         /**
          * PrinterProfilesResponse
@@ -1214,6 +1424,16 @@ export interface components {
             selected: string;
             /** Profiles */
             profiles: components["schemas"]["PrinterProfile"][];
+        };
+        /**
+         * ProgramResponse
+         * @description GET /gcode/program: the loaded program, if any, and why the one
+         *     loaded last time wasn't restored, if it wasn't.
+         */
+        ProgramResponse: {
+            program: components["schemas"]["LoadedProgram"] | null;
+            /** Restore Error */
+            restore_error?: string | null;
         };
         /**
          * RangeFields
@@ -1347,6 +1567,18 @@ export interface components {
             temperature_channels?: {
                 [key: string]: string;
             };
+            /**
+             * Last Port
+             * @default null
+             */
+            last_port?: string | null;
+            /**
+             * Gcode Needs Changes
+             * @default {}
+             */
+            gcode_needs_changes?: {
+                [key: string]: boolean;
+            };
         };
         /**
          * Snapshot
@@ -1384,6 +1616,46 @@ export interface components {
             /** Time Estimate S */
             time_estimate_s: number | null;
             settings: components["schemas"]["Settings"];
+            /** Firmware */
+            firmware?: string | null;
+            steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
+        };
+        /** StepsPerMmMismatch */
+        StepsPerMmMismatch: {
+            /** Axis */
+            axis: string;
+            /** Reported */
+            reported: number | null;
+            /** Expected */
+            expected: number;
+        };
+        /**
+         * StepsPerMmReport
+         * @description The steps/mm the printer reported (a bare M92 sent to read them back)
+         *     against the selected profile's.
+         */
+        StepsPerMmReport: {
+            /** Profile */
+            profile: string;
+            /** Use Printer Steps */
+            use_printer_steps: boolean;
+            /** Expected */
+            expected: {
+                [key: string]: number;
+            };
+            /** Reported */
+            reported: {
+                [key: string]: number;
+            } | null;
+            /** Mismatches */
+            mismatches: components["schemas"]["StepsPerMmMismatch"][];
+            /** Read At */
+            read_at: string;
+            /**
+             * Error
+             * @default null
+             */
+            error?: string | null;
         };
         /** StopResponse */
         StopResponse: {
@@ -1503,6 +1775,21 @@ export interface components {
              * @default []
              */
             warnings?: string[];
+            /**
+             * Bed Limits Ignored
+             * @default false
+             */
+            bed_limits_ignored?: boolean;
+        };
+        /**
+         * UsePrinterStepsRequest
+         * @description Turn "Use the printer's own steps/mm" on or off for one profile.
+         */
+        UsePrinterStepsRequest: {
+            /** Profile */
+            profile: string;
+            /** Enabled */
+            enabled: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -1598,6 +1885,11 @@ export interface components {
             connected: boolean;
             /** Port */
             port: string | null;
+            /**
+             * Firmware
+             * @default null
+             */
+            firmware?: string | null;
         };
         /**
          * PrinterProfileEvent
@@ -1677,6 +1969,18 @@ export interface components {
                 [key: string]: string;
             };
             /**
+             * Last Port
+             * @default null
+             */
+            last_port?: string | null;
+            /**
+             * Gcode Needs Changes
+             * @default {}
+             */
+            gcode_needs_changes?: {
+                [key: string]: boolean;
+            };
+            /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
@@ -1719,6 +2023,13 @@ export interface components {
             time_estimate_s: number | null;
             settings: components["schemas"]["Settings"];
             /**
+             * Firmware
+             * @default null
+             */
+            firmware?: string | null;
+            /** @default null */
+            steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
+            /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
@@ -1736,6 +2047,20 @@ export interface components {
              * @enum {string}
              */
             value: "idle" | "slicing" | "ready" | "printing" | "paused" | "stopped" | "completed";
+        };
+        /**
+         * StepsPerMmEvent
+         * @description The printer's steps/mm were read back (on connect, on a change of
+         *     profile, after an M92, or on request); report is None once the printer
+         *     disconnects. A mismatch also sends a warning event.
+         */
+        StepsPerMmEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "steps_per_mm";
+            report: components["schemas"]["StepsPerMmReport"] | null;
         };
         /**
          * StopEvent
@@ -1864,15 +2189,7 @@ export interface components {
             /** Message */
             message: string;
         };
-        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"];
-        /**
-         * ErrorResponse
-         * @description The body of every 4xx/5xx response.
-         */
-        ErrorResponse: {
-            /** Detail */
-            detail: string;
-        };
+        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["StepsPerMmEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"];
     };
     responses: never;
     parameters: never;
@@ -2053,6 +2370,8 @@ export interface operations {
             query?: {
                 /** @description Ids of the nozzles to print with; default: the profile's first */
                 nozzles?: string[] | null;
+                /** @description Load it even though it leaves the bed limits (Print anyway) */
+                ignore_bed_limits?: boolean;
                 nozzle_diameter?: number | null;
                 syringe_diameter?: number | null;
                 layer_height?: number | null;
@@ -2080,13 +2399,13 @@ export interface operations {
                     "application/json": components["schemas"]["UploadResult"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Can't be printed (code bed_limits: leaves the bed) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -2097,6 +2416,8 @@ export interface operations {
                 /** @description Ids of the nozzles to print with; default: the profile's first */
                 nozzles?: string[] | null;
                 needs_changes?: boolean;
+                /** @description Load it even though it leaves the bed limits (Print anyway) */
+                ignore_bed_limits?: boolean;
             };
             header?: never;
             path?: never;
@@ -2117,13 +2438,13 @@ export interface operations {
                     "application/json": components["schemas"]["UploadResult"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Can't be printed (code bed_limits: leaves the bed) */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
         };
@@ -2431,7 +2752,9 @@ export interface operations {
     };
     replace_loaded_gcode_gcode_loaded_put: {
         parameters: {
-            query?: never;
+            query?: {
+                ignore_bed_limits?: boolean;
+            };
             header?: {
                 "if-match"?: string | null;
             };
@@ -2481,6 +2804,53 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GcodeEditErrorResponse"];
+                };
+            };
+        };
+    };
+    clear_loaded_gcode_gcode_loaded_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearProgramResponse"];
+                };
+            };
+            /** @description A print is printing or paused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_program_gcode_program_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProgramResponse"];
                 };
             };
         };
@@ -2757,6 +3127,79 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SelectProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrinterProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_steps_per_mm_printer_steps_per_mm_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepsPerMmReport"] | null;
+                };
+            };
+        };
+    };
+    read_steps_per_mm_printer_steps_per_mm_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepsPerMmReport"];
+                };
+            };
+        };
+    };
+    set_use_printer_steps_printer_use_printer_steps_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UsePrinterStepsRequest"];
             };
         };
         responses: {

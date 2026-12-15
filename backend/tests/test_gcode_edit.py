@@ -303,8 +303,8 @@ async def test_upload_during_the_check_wins(client, monkeypatch):
     etag = (await client.get("/gcode/loaded")).headers["etag"]
     check = session._check_edit
 
-    def check_then_upload(old, lines):
-        result = check(old, lines)
+    def check_then_upload(old, lines, *args):
+        result = check(old, lines, *args)
         session.load_gcode("lab.gcode", LAB_FILE, ["left"])
         return result
 

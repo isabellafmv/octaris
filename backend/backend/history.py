@@ -44,6 +44,7 @@ class PrintHistory:
         source: str | None,
         settings: Mapping[str, object],
         edited: bool = False,
+        bed_limits_ignored: bool = False,
     ) -> int:
         if self._session_id is not None:
             logger.warning("Session %d still open at new print start", self._session_id)
@@ -57,6 +58,7 @@ class PrintHistory:
             source=source,
             settings=settings,
             edited=edited,
+            bed_limits_ignored=bed_limits_ignored,
         )
         path = self._traffic.start(self._session_id)
         set_serial_log(self._conn, self._session_id, str(path))
