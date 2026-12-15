@@ -27,6 +27,13 @@ class LimitError(Exception):
         self.line = line
 
 
+class BedLimitError(LimitError):
+    """A print (not a jog) leaves the bed. Unlike the other limits, the user
+    may override it for one print ("Print anyway", ignore_bed_limits)."""
+
+    code = "bed_limits"
+
+
 @dataclass(frozen=True)
 class Copy:
     """One selected nozzle's copy of the print. Several selected nozzles
@@ -154,7 +161,7 @@ def check_path(
     height_axes: Sequence[str],
     copies: Sequence[Copy] = (),
 ) -> None:
-    """Raise LimitError if any move in `lines` ends outside the bed.
+    """Raise BedLimitError if any move in `lines` ends outside the bed.
 
     X, Y and `height_axes` are checked: the height motors of the nozzles
     the print uses. The other nozzles' heights aren't zeroed for this
@@ -180,7 +187,7 @@ def check_path(
                 continue
             copy, axis, off_value, allowed = off
             who = f"The {copy.name} syringe's copy" if copy is not None else "The print"
-            raise LimitError(
+            raise BedLimitError(
                 f"{who} leaves the bed: line {number} moves it to {axis} {_mm(off_value)} mm "
                 f"(bed {_span(allowed)}). Move the model, select fewer syringes, or check the "
                 f"zero point, the syringe offsets and the bed limits (Edit setup on the Setup screen).",
@@ -189,7 +196,7 @@ def check_path(
         for axis, allowed in ranges.items():
             value = state.pos.get(axis)
             if value is not None and not allowed.min <= value <= allowed.max:
-                raise LimitError(
+                raise BedLimitError(
                     f"The print leaves the bed: line {number} ({line.strip()}) moves "
                     f"{_describe(axis, value, allowed)}. Move the model, or check the "
                     f"zero point and the bed limits (Edit setup on the Setup screen).",
@@ -198,7 +205,7 @@ def check_path(
 
 
 def check_fits_bed(size: tuple[float, float], nozzles: Sequence[NozzleSpec], bed: BedLimits) -> None:
-    """Raise LimitError if a model `size` (X, Y footprint in mm) printed by
+    """Raise BedLimitError if a model `size` (X, Y footprint in mm) printed by
     each of several `nozzles` (a selection) can't fit on the bed: the
     footprint plus the spread of their offsets is wider than the bed.
     Checked before slicing; where the copies end up is checked after."""
@@ -213,7 +220,7 @@ def check_fits_bed(size: tuple[float, float], nozzles: Sequence[NozzleSpec], bed
         spread = max(offsets) - min(offsets)
         width = allowed.max - allowed.min
         if footprint + spread > width:
-            raise LimitError(
+            raise BedLimitError(
                 f"The model doesn't fit on the bed with the {syringes} syringes: it is "
                 f"{footprint:.1f} mm across in {axis} and the syringes are {fmt(spread)} mm apart, "
                 f"{footprint + spread:.1f} mm in all, but the bed is {fmt(width)} mm across in {axis} "

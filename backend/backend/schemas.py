@@ -34,6 +34,15 @@ TemperatureProtocol = Literal["marlin", "printess"]
 # printess: the way a channel is moving, from the firmware's status (Heating:
 # heat, Cooling: cool), and the way a target is sent (H: heat, C: cool)
 HeaterMode = Literal["heat", "cool"]
+# How a serial port is listed: a known printer board, another USB serial
+# port, or anything else (Bluetooth, the computer's own ports), shown greyed
+PortGroup = Literal["printer", "usb", "other"]
+# G-code uploads whose "Needs changes" choice is remembered, by file type:
+# "txt" (PrintessFlow and other lab files), "gcode" (.gcode and .gco)
+GcodeKind = Literal["txt", "gcode"]
+# An error code for the client: "bed_limits" means the print leaves the bed
+# limits, which the user may override ("Print anyway": ignore_bed_limits)
+ErrorCode = Literal["bed_limits"]
 # printess: what a channel heats, the temperature_channels setting: "bed", or
 # "syringe:<nozzle id>" for one of the printer profile's syringes. A channel
 # left out is not used.
@@ -147,6 +156,13 @@ class Settings(BaseModel):
     # printer profile no longer has is dropped (the channel falls back to
     # not used).
     temperature_channels: dict[str, ChannelUse] = {}
+    # The last port a printer was connected on, preselected in the port list
+    # when it is there. Saved on every successful connect.
+    last_port: str | None = None
+    # The last "Needs changes" choice for a G-code upload, by file type. A
+    # type not chosen yet: .txt doesn't need changes (PrintessFlow files are
+    # sent as uploaded), .gcode does.
+    gcode_needs_changes: dict[GcodeKind, bool] = {}
 
 
 # Which of the profile's nozzles are zeroed (X/Y and the nozzle's own
@@ -174,6 +190,9 @@ class Snapshot(BaseModel):
     stop_reason: str | None
     time_estimate_s: int | None
     settings: Settings
+    # The connected printer's firmware, from its reply to M115 ("Marlin
+    # 2.1.2.4"); None when not connected or it didn't say
+    firmware: str | None = None
 
 
 # --- events -------------------------------------------------------------------------
@@ -271,6 +290,11 @@ class PrinterEvent(Event):
     type: Literal["printer"] = "printer"
     connected: bool
     port: str | None
+    # From M115, on a connect from the app (see Snapshot.firmware); left
+    # out of the message when unknown
+    firmware: str | None = None
+
+    omit_if_none: ClassVar[tuple[str, ...]] = ("firmware",)
 
 
 class CalibrationEvent(Event):
@@ -344,12 +368,24 @@ class HealthResponse(BaseModel):
 
 
 class PortInfo(BaseModel):
+    """A serial port. Every port the computer has is listed, none hidden:
+    known printer boards first, then other USB serial ports, then the rest."""
+
     device: str
     description: str
+    # What it is, for the port list: the board ("Duet", "STM32 (Octopus)")
+    # or the port's own description
+    label: str
+    # A known printer board or USB serial chip (by USB vendor ID, or by
+    # description). Ports are never opened to find out.
+    likely_printer: bool
+    group: PortGroup
 
 
 class PortsResponse(BaseModel):
     ports: list[PortInfo]
+    # The port that last connected (settings.json), whether listed now or not
+    last_port: str | None = None
 
 
 class ConnectResponse(BaseModel):
@@ -418,6 +454,9 @@ class UploadResult(BaseModel):
     edited: bool = False
     # Checks on a file sent as uploaded that don't stop it printing
     warnings: list[str] = []
+    # Loaded with "Print anyway" (ignore_bed_limits): it leaves the bed
+    # limits, and its print start doesn't check them again
+    bed_limits_ignored: bool = False
 
 
 class GcodeEditResult(UploadResult):
@@ -425,6 +464,30 @@ class GcodeEditResult(UploadResult):
     GET /gcode/loaded sends it as its ETag."""
 
     program_id: str
+
+
+class LoadedProgram(GcodeEditResult):
+    """The loaded program, as GET /gcode/program describes it."""
+
+    # The ids of the syringes it prints with, left to right
+    nozzles: list[str]
+    source: Literal["stl", "gcode"] | None
+    # G-code uploads: post-processed (True) or sent as uploaded (False)
+    needs_changes: bool | None
+    # Restored at startup: loaded in an earlier run of Octaris
+    restored: bool = False
+
+
+class ProgramResponse(BaseModel):
+    """GET /gcode/program: the loaded program, if any, and why the one
+    loaded last time wasn't restored, if it wasn't."""
+
+    program: LoadedProgram | None
+    restore_error: str | None = None
+
+
+class ClearProgramResponse(BaseModel):
+    status: Literal["idle"]
 
 
 class GcodeLineError(BaseModel):
@@ -439,6 +502,9 @@ class GcodeEditErrorResponse(BaseModel):
 
     detail: str
     errors: list[GcodeLineError]
+    # "bed_limits": the edit leaves the bed; save it again with
+    # ignore_bed_limits to keep it anyway
+    code: ErrorCode | None = None
 
 
 class PrintStartRequest(BaseModel):
@@ -449,6 +515,10 @@ class PrintStartRequest(BaseModel):
     # lower to height 0. Converted prints always do; this makes a file sent
     # as uploaded, which otherwise starts wherever the nozzle is, do it too.
     from_origin: bool = False
+    # "Print anyway": start even though the print leaves the bed limits, for
+    # this print only (recorded in the history). Calibration, the syringe
+    # travel and unmeasured nozzle offsets are checked regardless.
+    ignore_bed_limits: bool = False
 
 
 class PrintStartResponse(BaseModel):
@@ -528,6 +598,8 @@ class PrintSession(BaseModel):
     end_reason: EndReason | None
     resume_line: int | None
     edited: bool = False  # the program was changed in the G-code editor
+    # Printed with "Print anyway": it left the bed limits
+    bed_limits_ignored: bool = False
     serial_log: str | None = None  # path of the file with the print's serial traffic
     extrusion_events: list[ExtrusionChange]
 
@@ -576,3 +648,5 @@ class ErrorResponse(BaseModel):
     """The body of every 4xx/5xx response."""
 
     detail: str
+    # Set for an error the user may override (see ErrorCode)
+    code: ErrorCode | None = None

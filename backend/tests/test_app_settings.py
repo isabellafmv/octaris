@@ -206,6 +206,8 @@ async def test_protocol_is_saved_and_kept_across_restarts(client, data_dir):
         "temperature_sensors": False,
         "temperature_protocol": "printess",
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     }
     stored = json.loads((data_dir / "settings.json").read_text())
     assert stored["temperature_protocol"] == "printess"
@@ -221,6 +223,8 @@ async def test_settings_not_given_are_kept(client):
         "temperature_sensors": True,
         "temperature_protocol": "printess",
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     }
     await put_settings(client, temperature_sensors=False)
     assert app.state.temperature.config.protocol == "printess"
@@ -245,6 +249,8 @@ async def test_protocol_applies_at_once(client):
         "temperature_sensors": True,
         "temperature_protocol": "printess",
         "temperature_channels": {},
+        "last_port": None,
+        "gcode_needs_changes": {},
     } in published
     # (the monitor starts again too, polling the lab firmware)
     assert {e["protocol"] for e in published if e["type"] == "temperature_status"} == {"printess"}

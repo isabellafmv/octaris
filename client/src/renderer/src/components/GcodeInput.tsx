@@ -50,6 +50,12 @@ export function GcodeInput({ disabled, printing = false }: GcodeInputProps): Rea
 
   const commandsDisabled = disabled || printing
 
+  // The cursor is in the input when the screen opens, and again once it can
+  // be used (connected, print paused or done)
+  useEffect(() => {
+    if (!commandsDisabled) inputRef.current?.focus()
+  }, [commandsDisabled])
+
   // Resolves true once the command was accepted
   // Add to history (dedup consecutive identical commands)
   const remember = (line: string): void =>
@@ -75,7 +81,7 @@ export function GcodeInput({ disabled, printing = false }: GcodeInputProps): Rea
       return false
     } finally {
       setSending(false)
-      // Delay focus to ensure React has re-rendered the enabled input
+      // Back to the input, also after a quick command button took the focus
       requestAnimationFrame(() => inputRef.current?.focus())
     }
   }, [])
@@ -164,7 +170,12 @@ export function GcodeInput({ disabled, printing = false }: GcodeInputProps): Rea
             onChange={(e) => setInput(e.target.value.toUpperCase())}
             onKeyDown={handleKeyDown}
             placeholder="e.g. G28, M114, G1 X10 F200"
-            disabled={commandsDisabled || sending}
+            autoFocus
+            // Read-only, not disabled, while a command is out: a disabled
+            // input loses the focus, and the cursor has to stay here
+            disabled={commandsDisabled}
+            readOnly={sending}
+            aria-busy={sending}
             className="flex-1 rounded px-3 py-2 font-mono text-sm focus:outline-none focus:ring-1 disabled:opacity-50 disabled:cursor-not-allowed bg-surface-card border border-border text-text"
           />
           <button

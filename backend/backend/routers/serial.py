@@ -20,7 +20,9 @@ class ConnectRequest(BaseModel):
 
 @router.get("/ports", response_model=PortsResponse)
 async def list_ports(session: PrinterSession = Depends(get_session)):
-    return {"ports": session.list_ports()}
+    """Every serial port, none hidden: known printer boards first, then
+    other USB serial ports, then the rest. Ports aren't opened to tell."""
+    return {"ports": session.list_ports(), "last_port": session.settings.current.last_port}
 
 
 @router.post("/connect", response_model=ConnectResponse)

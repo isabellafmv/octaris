@@ -134,16 +134,43 @@ export function UploadPreview({ upload }: { upload: Upload }): React.JSX.Element
         </div>
       )}
 
+      {result && upload.restored && (
+        <p className="rounded-2xl px-4 py-2 text-xs bg-primary-muted text-primary-strong">
+          <span className="font-semibold">Loaded from last session.</span> Zero the syringes again
+          before printing.
+        </p>
+      )}
+
+      {result && result.bed_limits_ignored && (
+        <p className="rounded-2xl px-4 py-2 text-xs bg-[#F6E4DC] text-warning">
+          <span className="font-semibold">Leaves the bed limits.</span> Loaded with Print anyway:
+          make sure nothing is in the way.
+        </p>
+      )}
+
       {result && <GcodePreview result={result} />}
 
       {result && (
-        <button
-          onClick={mode === 'stl' ? upload.slice : upload.reprocessGcode}
-          disabled={mode === 'stl' ? !canSlice : !gcodeFile || slicing}
-          className="w-full py-2 rounded-xl text-xs font-medium transition-opacity active:opacity-60 disabled:opacity-40 bg-surface-card text-text-muted"
-        >
-          {mode === 'stl' ? 'Re-slice' : upload.needsChanges ? 'Re-process' : 'Reload'}
-        </button>
+        <div className="flex gap-2">
+          {/* A program restored from the last session has no file to reload */}
+          {!upload.restored && (
+            <button
+              onClick={mode === 'stl' ? upload.slice : upload.reprocessGcode}
+              disabled={mode === 'stl' ? !canSlice : !gcodeFile || slicing}
+              className="flex-1 py-2 rounded-xl text-xs font-medium transition-opacity active:opacity-60 disabled:opacity-40 bg-surface-card text-text-muted"
+            >
+              {mode === 'stl' ? 'Re-slice' : upload.needsChanges ? 'Re-process' : 'Reload'}
+            </button>
+          )}
+          <button
+            onClick={upload.clear}
+            disabled={slicing}
+            title="Unload this program (it isn't loaded at the next start either)"
+            className="flex-1 py-2 rounded-xl text-xs font-medium transition-opacity active:opacity-60 disabled:opacity-40 bg-surface-card text-text-muted"
+          >
+            Clear
+          </button>
+        </div>
       )}
     </>
   )

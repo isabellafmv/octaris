@@ -32,7 +32,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -62,9 +62,37 @@ RECONNECT_DELAY_S = 2.0
 SERIAL_TIMEOUT_S = 1.0
 # Overall time to wait for "ok"/"error" after sending a command.
 REPLY_DEADLINE_S = 60.0
-# The printer's board (STMicroelectronics), as listed on Windows
-STM32_VENDOR_ID = 0x0483
-STM32_DESCRIPTIONS = ("STMicroelectronics", "STM32")
+# USB serial chips and boards printers use, by USB vendor ID: ports with
+# one of these are listed first, labelled (see describe_ports)
+PRINTER_BOARDS: dict[int, str] = {
+    0x0483: "STM32 (Octopus)",  # STMicroelectronics: the Printess 2.0's BTT Octopus
+    0x1D50: "Duet",  # OpenMoko IDs, used by Duet boards
+    0x2341: "Arduino",
+    0x2A03: "Arduino",
+    0x1A86: "CH340",
+    0x0403: "FTDI",
+    0x10C4: "CP210x",
+}
+# The same, by words in the port's description, for a port listed without
+# its vendor ID (some Windows drivers). Checked in order, case ignored.
+PRINTER_BOARD_WORDS: tuple[tuple[str, str], ...] = (
+    ("stmicroelectronics", "STM32 (Octopus)"),
+    ("stm32", "STM32 (Octopus)"),
+    ("duet", "Duet"),
+    ("arduino", "Arduino"),
+    ("ch340", "CH340"),
+    ("ch341", "CH340"),
+    ("ftdi", "FTDI"),
+    ("ft232", "FTDI"),
+    ("cp210", "CP210x"),
+    ("silicon labs", "CP210x"),
+)
+# Device names of USB serial ports, for a port listed without a vendor ID
+USB_DEVICE_WORDS = ("usbmodem", "usbserial", "ttyusb", "ttyacm")
+# Firmware name (and version) in the reply to M115:
+# "FIRMWARE_NAME:Marlin 2.1.2.4 (Github) SOURCE_CODE_URL:... PROTOCOL_VERSION:1.0 ..."
+_FIRMWARE_NAME = re.compile(r"FIRMWARE_NAME:[ \t]*(.*?)[ \t]*(?:\(|[A-Z_]{4,}:|$)", re.MULTILINE)
+_FIRMWARE_VERSION = re.compile(r"FIRMWARE_VERSION:\s*(\S+)")
 # Commands that can legitimately block for minutes (homing, dwell, drain the
 # move buffer, wait for temperature).
 SLOW_COMMANDS = frozenset({"G28", "G4", "M400", "M109", "M190"})
@@ -425,7 +453,8 @@ class SerialManager:
         return self._state.relative
 
     @staticmethod
-    def list_ports() -> list[dict[str, str]]:
+    def list_ports() -> list[dict[str, Any]]:
+        """Every serial port, known printer boards first (see describe_ports)."""
         return _virtual_ports() + _hardware_ports()
 
     # --- events ---------------------------------------------------------------
@@ -1079,7 +1108,7 @@ def _open_port(port: str, baud_rate: int) -> serial.Serial:
     return ser
 
 
-def _virtual_ports() -> list[dict[str, str]]:
+def _virtual_ports() -> list[dict[str, Any]]:
     """The virtual printer, in dev mode (OCTARIS_VIRTUAL_PRINTER=1)."""
     from backend import virtual_printer
 
@@ -1089,31 +1118,82 @@ def _virtual_ports() -> list[dict[str, str]]:
         {
             "device": virtual_printer.VIRTUAL_PORT,
             "description": virtual_printer.VIRTUAL_PORT_DESCRIPTION,
+            "label": "Virtual printer",
+            "likely_printer": True,
+            "group": "printer",
         }
     ]
 
 
-def _hardware_ports() -> list[dict[str, str]]:
-    ports = serial.tools.list_ports.comports()
-    system = platform.system()
+def _hardware_ports() -> list[dict[str, Any]]:
+    return describe_ports(serial.tools.list_ports.comports(), platform.system())
+
+
+def board_label(vid: int | None, description: str) -> str | None:
+    """The printer board or USB serial chip a port belongs to ("Duet"), by
+    its USB vendor ID or, without one, by its description; None if unknown."""
+    if vid is not None:
+        return PRINTER_BOARDS.get(vid)
+    lowered = description.lower()
+    return next((label for word, label in PRINTER_BOARD_WORDS if word in lowered), None)
+
+
+def describe_ports(ports: Iterable[Any], system: str) -> list[dict[str, Any]]:
+    """Every port pyserial lists (`ports`, its ListPortInfo), none hidden,
+    each with a label and a group, sorted by group:
+
+    "printer": a known printer board or USB serial chip (PRINTER_BOARDS),
+        by USB vendor ID or by description; `likely_printer` is true;
+    "usb": another USB serial port;
+    "other": the rest (Bluetooth, the computer's own and virtual ports),
+        which the client shows greyed but still lets you pick.
+
+    Nothing is opened or probed. On macOS a tty.* port whose cu.* twin is
+    listed is left out: the same device, and the cu.* one is the one to
+    open (it doesn't wait for carrier detect).
+    """
+    ports = list(ports)
     if system == "Darwin":
-        return [
-            {"device": p.device, "description": p.description}
+        devices = {p.device for p in ports}
+        ports = [
+            p
             for p in ports
-            if "cu.usbmodem" in p.device or "cu.usbserial" in p.device
+            if not (p.device.startswith("/dev/tty.") and p.device.replace("tty.", "cu.", 1) in devices)
         ]
-    if system == "Linux":
-        return [
-            {"device": p.device, "description": p.description}
-            for p in ports
-            if "ttyUSB" in p.device or "ttyACM" in p.device
-        ]
-    if system == "Windows":
-        # Every port is a COMn, so pick the board by its USB vendor ID, or by
-        # the name the driver gives it when the vendor ID isn't reported.
-        return [
-            {"device": p.device, "description": p.description}
-            for p in ports
-            if p.vid == STM32_VENDOR_ID or any(word in (p.description or "") for word in STM32_DESCRIPTIONS)
-        ]
-    return [{"device": p.device, "description": p.description} for p in ports]
+    groups = {"printer": 0, "usb": 1, "other": 2}
+    described = []
+    for p in ports:
+        description = p.description if p.description and p.description != "n/a" else ""
+        text = f"{p.device} {description} {p.hwid or ''}".lower()
+        board = None if "bluetooth" in text else board_label(p.vid, description)
+        if board is not None:
+            group, label = "printer", board
+        elif "bluetooth" not in text and (
+            p.vid is not None or any(w in p.device.lower() for w in USB_DEVICE_WORDS)
+        ):
+            group, label = "usb", description or "USB serial port"
+        else:
+            group, label = "other", description or "Serial port"
+        described.append(
+            {
+                "device": p.device,
+                "description": description,
+                "label": label,
+                "likely_printer": group == "printer",
+                "group": group,
+            }
+        )
+    # Stable: within a group, in the order pyserial lists them
+    return sorted(described, key=lambda port: groups[port["group"]])
+
+
+def firmware_name(reply: str) -> str | None:
+    """ "Marlin 2.1.2.4" from the reply to M115; None without a FIRMWARE_NAME."""
+    match = _FIRMWARE_NAME.search(reply)
+    if match is None or not match.group(1):
+        return None
+    name = match.group(1).strip()
+    version = _FIRMWARE_VERSION.search(reply)
+    if version is not None and version.group(1) not in name:
+        name = f"{name} {version.group(1)}"
+    return name

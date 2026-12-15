@@ -17,7 +17,7 @@ Download the latest version from [Releases](../../releases).
 
 ## Printing, step by step
 
-1. **Connect**: plug in the printer, pick its port in the top-right corner of the Setup screen and click **Connect**.
+1. **Connect**: plug in the printer, pick its port in the top-right corner of the Setup screen and click **Connect**. The list shows every serial port: known printer boards first and named (e.g. *COM3 · STM32 (Octopus)*, *COM8 · Duet*), then other USB ports, then Bluetooth and built-in ports (greyed, but still selectable). The port that connected last time is preselected. Once connected, the printer's firmware (e.g. *Marlin 2.1.2.4*) shows next to the port; if it says *Firmware unknown*, you have probably picked the wrong port.
 2. **Choose the printer**: pick **Printess 1.0** or **Printess 2.0** in the *Printer* dropdown. For a different setup, choose **Custom (set up…)** (see below).
 3. **Choose the syringes**: tap the syringes you want to print with. With several selected, each one prints its own copy of the same model, side by side.
 4. **Zero the syringes** in *Manual Navigation*:
@@ -25,11 +25,13 @@ Download the latest version from [Releases](../../releases).
    - For each further syringe, lower it onto the bed and click **Zero**. Don't move X or Y in between.
 5. **Load a file**:
    - **STL**: upload the model and click **Click to Slice**.
-   - **G-code** (`.gcode` or `.txt`): upload the file. Choose *Send as uploaded* for files that are ready to print (e.g. from PrintessFlow).
+   - **G-code** (`.gcode` or `.txt`): upload the file. Choose *Doesn't need changes* for files that are ready to print (e.g. from PrintessFlow), *Needs changes* for sliced files to convert. Octaris remembers the choice for `.txt` and for `.gcode` files separately, also after a restart; the first time, `.txt` files are sent as uploaded.
 6. **Check the preview**: the 3D view shows the path of each syringe. Then click **Proceed to Preview**.
 7. **Print**: use **Pause**, **Resume** and **Stop** during the print. The **flow slider** changes the extrusion live (over- or underpumping). After a stop, **Resume** continues where it stopped; **Restart** goes back to the zero point and prints from the beginning.
 
-Octaris checks every print, and every syringe's copy, against the bed limits before it starts, and refuses a print that would leave the bed.
+Octaris checks every print, and every syringe's copy, against the bed limits when it is loaded, edited and started. A print that would leave the bed is stopped with a message and a **Print anyway** button: after you confirm that nothing is in the way, it prints without the bed check, for that print only (the print history notes it). A missing zero, an empty syringe or unmeasured syringe offsets still stop it, and jogs and *Go to Origin* always keep to the bed.
+
+**The last file stays loaded.** When you close and reopen Octaris, the last program loaded is still there (*Loaded from last session*, with its preview) until you load another file or click **Clear**. Zero the syringes again before printing it: the zero isn't kept. If the printer setup has changed so that its syringes no longer exist, it isn't loaded and Octaris says why.
 
 ## Manual Navigation
 
@@ -38,7 +40,7 @@ Octaris checks every print, and every syringe's copy, against the bed limits bef
 - **Height** and **extruder** columns: tap the chips above each column to choose which syringes move. **Retract** (up) and **Extrude** (down) move the plungers. There's no limit on extruder moves, so be careful with large steps.
 - **Go to Origin** moves X/Y back to the zero point at the current height. **Lower to zero height** then lowers the selected syringes to the height they were zeroed at (only after zeroing).
 
-The **Take Over** screen (sidebar) shows everything sent to and from the printer, and lets you type G-code commands directly.
+The **Take Over** screen (sidebar) shows everything sent to and from the printer since Octaris was opened, and lets you type G-code commands directly (the cursor is in the input field when the screen opens).
 
 ## Temperatures
 
@@ -56,7 +58,7 @@ Choose **Custom (set up…)** in the Printer dropdown, or **Edit setup** on the 
 
 ## Troubleshooting
 
-- **The printer isn't listed**: check the USB cable and that the printer is switched on, then reopen the port list.
+- **The printer isn't listed**: check the USB cable and that the printer is switched on, then click ↺ next to the port list. Every port the computer sees is listed; a printer on an unknown USB chip is under *Other USB serial ports*.
 - **The app doesn't open on macOS** (older versions only): open Terminal and run `xattr -cr /Applications/Octaris.app`.
 - **Something went wrong during a print**: the log files are in `~/Library/Application Support/Octaris/logs` (macOS) or `%LOCALAPPDATA%\Octaris\logs` (Windows). Please include them when reporting a problem.
 

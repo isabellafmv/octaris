@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
+import { ErrorBanner } from '../components/ErrorBanner'
+import type { ErrorNotice } from '../printAnyway'
 import { useSelectedNozzles } from '../stores/printer'
 import type { NozzleCalibration, NozzleSpec, PrintStatus } from '../types'
 import { isCalibratedFor } from './setup/calibration'
@@ -13,11 +15,13 @@ import { useUpload, type Upload } from './setup/useUpload'
 interface SetupScreenProps {
   printerConnected: boolean
   port: string | null
+  firmware: string | null
   calibratedNozzles: NozzleCalibration
   printStatus: PrintStatus
   temperatureSensors: boolean
   onStartPrint: () => void
-  externalError?: string | null
+  // A failed print start, with "Print anyway" if it left the bed
+  externalError?: ErrorNotice | null
   onClearExternalError?: () => void
 }
 
@@ -28,6 +32,8 @@ function calibrateHint(selected: NozzleSpec[]): string {
 }
 
 function nextStepHint(upload: Upload, selected: NozzleSpec[], calibrated: boolean): string {
+  if (upload.result && upload.restored && !calibrated)
+    return `Loaded from last session. ${calibrateHint(selected)}`
   if (upload.result) return calibrated ? 'Ready to print' : calibrateHint(selected)
   if (upload.mode === 'stl')
     return upload.stlFile ? 'Slice the file to continue' : 'Upload an STL to get started'
@@ -37,6 +43,7 @@ function nextStepHint(upload: Upload, selected: NozzleSpec[], calibrated: boolea
 export function SetupScreen({
   printerConnected,
   port,
+  firmware,
   calibratedNozzles: nozzlesFromEvents,
   printStatus,
   temperatureSensors,
@@ -44,7 +51,12 @@ export function SetupScreen({
   externalError,
   onClearExternalError
 }: SetupScreenProps): React.JSX.Element {
-  const [error, setError] = useState<string | null>(null)
+  // A message, or a notice with "Print anyway" (a print that leaves the bed)
+  const [error, setErrorNotice] = useState<ErrorNotice | null>(null)
+  const setError = useCallback(
+    (e: ErrorNotice | string | null) => setErrorNotice(typeof e === 'string' ? { message: e } : e),
+    []
+  )
   const [nozzles, setNozzles] = useState(nozzlesFromEvents)
   const selected = useSelectedNozzles()
   const upload = useUpload(setError)
@@ -55,7 +67,7 @@ export function SetupScreen({
       setError(externalError)
       onClearExternalError?.()
     }
-  }, [externalError, onClearExternalError])
+  }, [externalError, onClearExternalError, setError])
 
   // Calibration state is pushed live over the websocket (snapshot on connect,
   // then calibration events), not polled.
@@ -71,21 +83,14 @@ export function SetupScreen({
 
   return (
     <div className="flex flex-col h-full overflow-hidden text-text">
-      <ConnectionSection printerConnected={printerConnected} port={port} onError={setError} />
+      <ConnectionSection
+        printerConnected={printerConnected}
+        port={port}
+        firmware={firmware}
+        onError={setError}
+      />
 
-      {error && (
-        <div className="mx-8 mb-3 px-4 py-2 rounded-lg text-sm flex items-start justify-between gap-3 bg-danger-muted text-danger">
-          <pre className="whitespace-pre-wrap break-all font-sans overflow-y-auto max-h-40 flex-1">
-            {error}
-          </pre>
-          <button
-            onClick={() => setError(null)}
-            className="font-bold text-lg leading-none shrink-0"
-          >
-            &times;
-          </button>
-        </div>
-      )}
+      {error && <ErrorBanner notice={error} onClose={() => setError(null)} className="mx-8 mb-3" />}
 
       {/* ── Two-column body ── */}
       <div className="flex flex-1 min-h-0 px-8 pb-6 gap-6">

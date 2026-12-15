@@ -26,6 +26,7 @@
     "/ports": {
       "get": {
         "summary": "List Ports",
+        "description": "Every serial port, none hidden: known printer boards first, then\nother USB serial ports, then the rest. Ports aren't opened to tell.",
         "operationId": "list_ports_ports_get",
         "responses": {
           "200": {
@@ -208,6 +209,18 @@
             "description": "Ids of the nozzles to print with; default: the profile's first"
           },
           {
+            "name": "ignore_bed_limits",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Load it even though it leaves the bed limits (Print anyway)",
+              "default": false,
+              "title": "Ignore Bed Limits"
+            },
+            "description": "Load it even though it leaves the bed limits (Print anyway)"
+          },
+          {
             "name": "nozzle_diameter",
             "in": "query",
             "required": false,
@@ -342,11 +355,11 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Can't be printed (code bed_limits: leaves the bed)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -389,6 +402,18 @@
               "default": true,
               "title": "Needs Changes"
             }
+          },
+          {
+            "name": "ignore_bed_limits",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Load it even though it leaves the bed limits (Print anyway)",
+              "default": false,
+              "title": "Ignore Bed Limits"
+            },
+            "description": "Load it even though it leaves the bed limits (Print anyway)"
           }
         ],
         "requestBody": {
@@ -413,11 +438,11 @@
             }
           },
           "422": {
-            "description": "Validation Error",
+            "description": "Can't be printed (code bed_limits: leaves the bed)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -775,9 +800,19 @@
       },
       "put": {
         "summary": "Replace Loaded Gcode",
-        "description": "Replace the loaded print's lines with the request body (text/plain,\none G-code line per line, as GET /gcode/loaded sends them).\n\nThe edit is validated, simulated and checked against the bed limits and\nthe syringe travel; if it fails, nothing changes and the 422 body says\nwhich line. With If-Match, it is only applied to that program.",
+        "description": "Replace the loaded print's lines with the request body (text/plain,\none G-code line per line, as GET /gcode/loaded sends them).\n\nThe edit is validated, simulated and checked against the bed limits and\nthe syringe travel; if it fails, nothing changes and the 422 body says\nwhich line (code \"bed_limits\" if it leaves the bed: saved again with\n?ignore_bed_limits=true, \"Print anyway\", it is kept). With If-Match, it\nis only applied to that program.",
         "operationId": "replace_loaded_gcode_gcode_loaded_put",
         "parameters": [
+          {
+            "name": "ignore_bed_limits",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Ignore Bed Limits"
+            }
+          },
           {
             "name": "if-match",
             "in": "header",
@@ -832,6 +867,45 @@
             "text/plain": {
               "schema": {
                 "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Clear Loaded Gcode",
+        "description": "Unload the loaded program (\"Clear\"): it isn't loaded again at the\nnext start either.",
+        "operationId": "clear_loaded_gcode_gcode_loaded_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearProgramResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A print is printing or paused"
+          }
+        }
+      }
+    },
+    "/gcode/program": {
+      "get": {
+        "summary": "Get Program",
+        "description": "The loaded program (null if none): its name, syringes, preview lines\nand whether it was restored from the last session. restore_error says\nwhy the program loaded last time wasn't loaded again, if it wasn't.",
+        "operationId": "get_program_gcode_program_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgramResponse"
+                }
               }
             }
           }
@@ -1614,6 +1688,20 @@
         "title": "ChannelInfo",
         "type": "object"
       },
+      "ClearProgramResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "idle",
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ClearProgramResponse"
+      },
       "ConnectRequest": {
         "properties": {
           "port": {
@@ -1714,6 +1802,33 @@
         ],
         "title": "DisconnectResponse"
       },
+      "ErrorResponse": {
+        "description": "The body of every 4xx/5xx response.",
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "const": "bed_limits",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ErrorResponse",
+        "type": "object"
+      },
       "ExtrusionChange": {
         "properties": {
           "id": {
@@ -1791,6 +1906,18 @@
             },
             "type": "array",
             "title": "Errors"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "bed_limits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
           }
         },
         "type": "object",
@@ -1850,6 +1977,11 @@
             "type": "array",
             "title": "Warnings",
             "default": []
+          },
+          "bed_limits_ignored": {
+            "type": "boolean",
+            "title": "Bed Limits Ignored",
+            "default": false
           },
           "program_id": {
             "type": "string",
@@ -2044,6 +2176,120 @@
         ],
         "title": "JogResponse"
       },
+      "LoadedProgram": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ready",
+            "title": "Status"
+          },
+          "filename": {
+            "type": "string",
+            "title": "Filename"
+          },
+          "lines_total": {
+            "type": "integer",
+            "title": "Lines Total"
+          },
+          "time_estimate_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Time Estimate S"
+          },
+          "feed_log_entries": {
+            "type": "integer",
+            "title": "Feed Log Entries"
+          },
+          "preview_lines": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Preview Lines"
+          },
+          "edited": {
+            "type": "boolean",
+            "title": "Edited",
+            "default": false
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings",
+            "default": []
+          },
+          "bed_limits_ignored": {
+            "type": "boolean",
+            "title": "Bed Limits Ignored",
+            "default": false
+          },
+          "program_id": {
+            "type": "string",
+            "title": "Program Id"
+          },
+          "nozzles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Nozzles"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "stl",
+                  "gcode"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "needs_changes": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs Changes"
+          },
+          "restored": {
+            "type": "boolean",
+            "title": "Restored",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "filename",
+          "lines_total",
+          "time_estimate_s",
+          "feed_log_entries",
+          "preview_lines",
+          "program_id",
+          "nozzles",
+          "source",
+          "needs_changes"
+        ],
+        "title": "LoadedProgram",
+        "description": "The loaded program, as GET /gcode/program describes it."
+      },
       "NozzleFields": {
         "properties": {
           "id": {
@@ -2190,14 +2436,35 @@
           "description": {
             "type": "string",
             "title": "Description"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "likely_printer": {
+            "type": "boolean",
+            "title": "Likely Printer"
+          },
+          "group": {
+            "type": "string",
+            "enum": [
+              "printer",
+              "usb",
+              "other"
+            ],
+            "title": "Group"
           }
         },
         "type": "object",
         "required": [
           "device",
-          "description"
+          "description",
+          "label",
+          "likely_printer",
+          "group"
         ],
-        "title": "PortInfo"
+        "title": "PortInfo",
+        "description": "A serial port. Every port the computer has is listed, none hidden:\nknown printer boards first, then other USB serial ports, then the rest."
       },
       "PortsResponse": {
         "properties": {
@@ -2207,6 +2474,17 @@
             },
             "type": "array",
             "title": "Ports"
+          },
+          "last_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Port"
           }
         },
         "type": "object",
@@ -2377,6 +2655,11 @@
             "title": "Edited",
             "default": false
           },
+          "bed_limits_ignored": {
+            "type": "boolean",
+            "title": "Bed Limits Ignored",
+            "default": false
+          },
           "serial_log": {
             "anyOf": [
               {
@@ -2429,6 +2712,11 @@
           "from_origin": {
             "type": "boolean",
             "title": "From Origin",
+            "default": false
+          },
+          "ignore_bed_limits": {
+            "type": "boolean",
+            "title": "Ignore Bed Limits",
             "default": false
           }
         },
@@ -2540,6 +2828,37 @@
         ],
         "title": "PrinterProfilesResponse",
         "description": "Every printer profile (built in, from config.json, and the Custom\nprofile once one is saved), and the selected one's id."
+      },
+      "ProgramResponse": {
+        "properties": {
+          "program": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoadedProgram"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "restore_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "program"
+        ],
+        "title": "ProgramResponse",
+        "description": "GET /gcode/program: the loaded program, if any, and why the one\nloaded last time wasn't restored, if it wasn't."
       },
       "RangeFields": {
         "properties": {
@@ -2882,6 +3201,32 @@
             "default": {},
             "title": "Temperature Channels",
             "type": "object"
+          },
+          "last_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Port"
+          },
+          "gcode_needs_changes": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "txt",
+                "gcode"
+              ]
+            },
+            "title": "Gcode Needs Changes",
+            "type": "object"
           }
         },
         "title": "Settings",
@@ -2978,6 +3323,17 @@
           },
           "settings": {
             "$ref": "#/components/schemas/Settings"
+          },
+          "firmware": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Firmware"
           }
         },
         "type": "object",
@@ -3282,6 +3638,11 @@
             "type": "array",
             "title": "Warnings",
             "default": []
+          },
+          "bed_limits_ignored": {
+            "type": "boolean",
+            "title": "Bed Limits Ignored",
+            "default": false
           }
         },
         "type": "object",
@@ -3485,6 +3846,18 @@
               }
             ],
             "title": "Port"
+          },
+          "firmware": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Firmware"
           }
         },
         "required": [
@@ -3632,6 +4005,32 @@
             "title": "Temperature Channels",
             "type": "object"
           },
+          "last_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Port"
+          },
+          "gcode_needs_changes": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "txt",
+                "gcode"
+              ]
+            },
+            "title": "Gcode Needs Changes",
+            "type": "object"
+          },
           "type": {
             "const": "settings",
             "default": "settings",
@@ -3737,6 +4136,18 @@
           },
           "settings": {
             "$ref": "#/components/schemas/Settings"
+          },
+          "firmware": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Firmware"
           },
           "type": {
             "const": "snapshot",
@@ -4152,20 +4563,6 @@
             "$ref": "#/components/schemas/PrintResumedEvent"
           }
         ]
-      },
-      "ErrorResponse": {
-        "description": "The body of every 4xx/5xx response.",
-        "properties": {
-          "detail": {
-            "title": "Detail",
-            "type": "string"
-          }
-        },
-        "required": [
-          "detail"
-        ],
-        "title": "ErrorResponse",
-        "type": "object"
       }
     }
   }

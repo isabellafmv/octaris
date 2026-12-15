@@ -19,6 +19,7 @@ from backend.history import PrintHistory
 from backend.limits import LimitError
 from backend.logs import setup_logging
 from backend.queue_worker import InvalidTransition, NotResumable, QueueWorker
+from backend.routers import error_response
 from backend.routers.calibration import router as calibration_router
 from backend.routers.extrusion import router as extrusion_router
 from backend.routers.gcode import router as gcode_router
@@ -165,7 +166,7 @@ ERROR_STATUS: dict[type[Exception], int] = {
 
 def _error_handler(status_code: int):
     async def handle(request: Request, exc: Exception) -> JSONResponse:
-        return JSONResponse(status_code=status_code, content={"detail": str(exc)})
+        return error_response(status_code, exc)
 
     return handle
 

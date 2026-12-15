@@ -74,9 +74,16 @@ async def test_listed_next_to_printess_1(client):
 
 
 async def test_m92_with_3200_on_select_and_on_connect(client, monkeypatch):
-    printer = VirtualPrinter(speed=float("inf"), sensors={}, busy_interval_s=None)
-    monkeypatch.setattr("backend.serial_manager._open_port", lambda port, baud: printer)
+    # A closed virtual printer stays closed: each connect opens a new one
+    printers: list[VirtualPrinter] = []
+
+    def open_port(port, baud):
+        printers.append(VirtualPrinter(speed=float("inf"), sensors={}, busy_interval_s=None))
+        return printers[-1]
+
+    monkeypatch.setattr("backend.serial_manager._open_port", open_port)
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
+    printer = printers[-1]
     assert printer.executed[-1] == "M92 X800 Y800 Z800 A800 B800 C800"
 
     await select_printess_2(client)
@@ -85,7 +92,8 @@ async def test_m92_with_3200_on_select_and_on_connect(client, monkeypatch):
 
     await client.post("/disconnect")
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
-    assert printer.executed[-1] == M92
+    assert len(printers) == 2
+    assert printers[-1].executed[-1] == M92
 
 
 async def test_jogs_keep_to_the_bed_once_zeroed(client, printer):

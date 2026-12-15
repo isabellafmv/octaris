@@ -48,9 +48,16 @@ def test_ws_sends_snapshot_right_after_connect():
         "resumable": False,
         "stop_reason": None,
         "time_estimate_s": None,
-        "settings": {"temperature_sensors": False, "temperature_protocol": None, "temperature_channels": {}},
+        "settings": {
+            "temperature_sensors": False,
+            "temperature_protocol": None,
+            "temperature_channels": {},
+            "last_port": None,
+            "gcode_needs_changes": {},
+        },
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
+        "firmware": None,
     }
 
 
@@ -73,9 +80,16 @@ def test_status_endpoint_matches_snapshot_shape():
         "resumable": False,
         "stop_reason": None,
         "time_estimate_s": None,
-        "settings": {"temperature_sensors": False, "temperature_protocol": None, "temperature_channels": {}},
+        "settings": {
+            "temperature_sensors": False,
+            "temperature_protocol": None,
+            "temperature_channels": {},
+            "last_port": None,
+            "gcode_needs_changes": {},
+        },
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
+        "firmware": None,
     }
 
 

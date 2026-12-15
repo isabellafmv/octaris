@@ -1,11 +1,13 @@
 import type {
   CalibrateResponse,
   CustomProfileRequest,
+  ErrorCode,
   GcodeEditResult,
   GcodeLineError,
   NozzleCalibration,
-  PortInfo,
+  PortsResponse,
   PrinterProfile,
+  ProgramResponse,
   PrinterProfilesResponse,
   SensorTestResponse,
   SerialLogEntry,
@@ -24,6 +26,17 @@ function authHeaders(): Record<string, string> {
   return token ? { 'X-Octaris-Token': token } : {}
 }
 
+// A failed request: the backend's message, and its error code if it has one
+// ("bed_limits": the print leaves the bed, which "Print anyway" overrides)
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: ErrorCode | null = null
+  ) {
+    super(message)
+  }
+}
+
 async function request(url: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${url}`, {
     ...init,
@@ -31,7 +44,7 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(body.detail || res.statusText)
+    throw new ApiError(body.detail || res.statusText, body.code ?? null)
   }
   return res
 }
@@ -40,13 +53,15 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
   return (await request(url, init)).json()
 }
 
-// A rejected G-code edit. `errors` say which line, when the backend knows.
-export class GcodeSaveError extends Error {
+// A rejected G-code edit. `errors` say which line, when the backend knows;
+// code "bed_limits": it leaves the bed (save again with ignoreBedLimits)
+export class GcodeSaveError extends ApiError {
   constructor(
     message: string,
-    readonly errors: GcodeLineError[] = []
+    readonly errors: GcodeLineError[] = [],
+    code: ErrorCode | null = null
   ) {
-    super(message)
+    super(message, code)
   }
 }
 
@@ -98,7 +113,8 @@ function uploadFile(path: string, file: File, params: URLSearchParams): Promise<
 }
 
 export const api = {
-  getPorts: () => json<{ ports: PortInfo[] }>('/ports'),
+  // Every serial port, known printer boards first, and the last one connected
+  getPorts: () => json<PortsResponse>('/ports'),
   connect: (port: string) =>
     json<{ status: string }>('/connect', {
       method: 'POST',
@@ -106,28 +122,36 @@ export const api = {
       body: JSON.stringify({ port })
     }),
   disconnect: () => json<{ status: string }>('/disconnect', { method: 'POST' }),
-  upload: (file: File, nozzles: string[], opts: SliceOptions = {}) => {
+  // ignoreBedLimits ("Print anyway"): load it even though it leaves the bed
+  upload: (file: File, nozzles: string[], opts: SliceOptions = {}, ignoreBedLimits = false) => {
     const params = nozzleParams(nozzles)
     for (const [key, name] of Object.entries(SLICE_PARAMS)) {
       const value = opts[key as keyof SliceOptions]
       if (value) params.set(name, String(value))
     }
+    if (ignoreBedLimits) params.set('ignore_bed_limits', 'true')
     return uploadFile('/upload', file, params)
   },
   // needsChanges: post-process it; otherwise it is sent as uploaded, with warnings
-  uploadGcode: (file: File, nozzles: string[], needsChanges: boolean) => {
+  uploadGcode: (file: File, nozzles: string[], needsChanges: boolean, ignoreBedLimits = false) => {
     const params = nozzleParams(nozzles)
     params.set('needs_changes', String(needsChanges))
+    if (ignoreBedLimits) params.set('ignore_bed_limits', 'true')
     return uploadFile('/upload/gcode', file, params)
   },
   // fromOrigin (Restart): return to the zero point before starting, also for a
-  // file sent as uploaded
-  printStart: (fromOrigin = false) =>
+  // file sent as uploaded. ignoreBedLimits ("Print anyway"): for this print only.
+  printStart: (fromOrigin = false, ignoreBedLimits = false) =>
     json<{ status: string }>('/print/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from_origin: fromOrigin })
+      body: JSON.stringify({ from_origin: fromOrigin, ignore_bed_limits: ignoreBedLimits })
     }),
+  // The loaded program (null if none; `restored` if from the last session),
+  // and why the last session's wasn't loaded again, if it wasn't
+  getProgram: () => json<ProgramResponse>('/gcode/program'),
+  // Unload the loaded program; it isn't loaded at the next start either
+  clearProgram: () => json<{ status: string }>('/gcode/loaded', { method: 'DELETE' }),
   printStop: () => json<{ status: string }>('/print/stop', { method: 'POST' }),
   printPause: () => json<{ status: string }>('/print/pause', { method: 'POST' }),
   printResume: () => json<{ status: string }>('/print/resume', { method: 'POST' }),
@@ -168,8 +192,14 @@ export const api = {
   },
   // Replace the loaded program's lines. With `etag`, only if it is still the
   // program the editor opened. Throws GcodeSaveError if a check fails.
-  saveLoadedGcode: async (text: string, etag: string | null): Promise<GcodeEditResult> => {
-    const res = await fetch(`${BASE}/gcode/loaded`, {
+  // ignoreBedLimits ("Print anyway"): keep it even though it leaves the bed.
+  saveLoadedGcode: async (
+    text: string,
+    etag: string | null,
+    ignoreBedLimits = false
+  ): Promise<GcodeEditResult> => {
+    const query = ignoreBedLimits ? '?ignore_bed_limits=true' : ''
+    const res = await fetch(`${BASE}/gcode/loaded${query}`, {
       method: 'PUT',
       headers: {
         ...authHeaders(),
@@ -180,7 +210,7 @@ export const api = {
     })
     if (res.ok) return res.json()
     const body = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new GcodeSaveError(body.detail || res.statusText, body.errors ?? [])
+    throw new GcodeSaveError(body.detail || res.statusText, body.errors ?? [], body.code ?? null)
   },
   getSerialLog: (limit = 200) => json<{ entries: SerialLogEntry[] }>(`/gcode/log?limit=${limit}`),
   calibrationStatus: () =>

@@ -82,7 +82,13 @@ async def test_full_print_lifecycle(client, dev_mode, data_dir):
 
     # 1. connect to the virtual printer, as dev mode offers it
     resp = await client.get("/ports")
-    assert {"device": "virtual", "description": "Virtual printer"} in resp.json()["ports"]
+    assert resp.json()["ports"][0] == {
+        "device": "virtual",
+        "description": "Virtual printer",
+        "label": "Virtual printer",
+        "likely_printer": True,
+        "group": "printer",
+    }
     resp = await client.post("/connect", json={"port": "virtual"})
     assert resp.status_code == 200
     assert app.state.serial_manager.is_connected
@@ -249,7 +255,9 @@ async def test_full_print_lifecycle(client, dev_mode, data_dir):
     sent = sent_commands(entries)
 
     i_m92 = sent.index("M92 X800 Y800 Z800 A800 B800 C800")  # auto-sent by /connect
-    i_m115 = sent.index("M115")
+    # The M115 sent by hand; /connect sends one before its M92 too
+    assert sent.index("M115") < i_m92
+    i_m115 = len(sent) - 1 - sent[::-1].index("M115")
     i_g92_zero = sent.index("G92 X0 Y0 Z0 B0")  # calibration
     i_preamble = sent.index("M84 S0")  # print/start's "keep motors enabled" preamble
     i_pressurize = sent.index("G1 B-0.2 F400")  # numbered, so sent without its comment
@@ -340,7 +348,8 @@ async def test_full_print_lifecycle(client, dev_mode, data_dir):
     assert {"type": "extrusion_rate", "value": 80} in events
     assert {"type": "extrusion_rate", "value": 100} in events
     assert {"type": "calibration", "value": "calibrated", "nozzles": {"left": True, "right": False}} in events
-    assert {"type": "printer", "connected": True, "port": "virtual"} in events
+    # With the firmware the virtual printer reports to M115
+    assert {"type": "printer", "connected": True, "port": "virtual", "firmware": "Marlin 2.1.2.5"} in events
     assert any(e["type"] == "progress" for e in events)
     assert any(e["type"] == "temperature" for e in events)  # M155 auto-reports
 
