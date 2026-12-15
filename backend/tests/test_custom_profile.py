@@ -75,11 +75,11 @@ def test_axes_come_from_the_profile():
     assert PRINTESS_AXES.describe_plungers() == "B (left) and C (right)"
 
 
-def test_steps_per_mm_command():
-    assert PRINTESS_1.steps_per_mm_command == "M92 X800 Y800 Z800 A800 B800 C800"
-    assert FOUR.steps_per_mm_command == "M92 X800 Y800 Z800 A800 U800 W800 B800 C800 V800 K800"
+def test_steps_per_mm_commands():
+    assert PRINTESS_1.steps_per_mm_commands == ["M92 X800 Y800 Z800 A800 B800 C800"]
+    assert FOUR.steps_per_mm_commands == ["M92 X800 Y800 Z800 A800 U800 W800 B800 C800 V800 K800"]
     tuned = PrinterProfile.model_validate({**FOUR.model_dump(), "steps_per_mm": 400})
-    assert tuned.steps_per_mm_command == "M92 X400 Y400 Z400 A400 U400 W400 B400 C400 V400 K400"
+    assert tuned.steps_per_mm_commands == ["M92 X400 Y400 Z400 A400 U400 W400 B400 C400 V400 K400"]
 
 
 def test_axis_letters_are_upper_cased():
@@ -377,7 +377,7 @@ def test_virtual_printer_reports_the_profiles_axes():
 
 def test_virtual_printer_learns_axes_from_m92():
     printer = VirtualPrinter(speed=float("inf"), sensors={}, busy_interval_s=None)  # the Printess 1.0's
-    printer.run_direct(FOUR.steps_per_mm_command)
+    printer.run_direct(FOUR.steps_per_mm_commands[0])
     printer.run_direct("G91")
     printer.run_direct("G1 W3 J1")
     [report, _] = printer.run_direct("M114")
@@ -392,10 +392,11 @@ async def test_m92_on_connect_and_on_switching_profile(client, monkeypatch):
     monkeypatch.setattr("backend.serial_manager._open_port", lambda port, baud: printer)
 
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
-    assert printer.executed[-1] == "M92 X800 Y800 Z800 A800 B800 C800"
+    # Each M92 is read back
+    assert printer.executed[-2:] == ["M92 X800 Y800 Z800 A800 B800 C800", "M92"]
 
     await save_four(client)
-    assert printer.executed[-1] == "M92 X800 Y800 Z800 A800 U800 W800 B800 C800 V800 K800"
+    assert printer.executed[-2:] == ["M92 X800 Y800 Z800 A800 U800 W800 B800 C800 V800 K800", "M92"]
     assert {"U", "W", "V", "K"} <= set(app.state.serial_manager.position)
 
 

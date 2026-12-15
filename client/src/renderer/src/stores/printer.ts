@@ -1,22 +1,28 @@
 import { create } from 'zustand'
-import type { NozzleSpec, PrinterProfile } from '../types'
+import type { NozzleSpec, PrinterProfile, StepsPerMmReport } from '../types'
 import { usePrintSettings } from './printSettings'
 
 // The printer profile, from the backend's snapshot (on connect) and
 // printer_profile events. null until the first snapshot. `profiles` is
 // every profile there is (GET /printer/profiles, then printer_profiles
-// events); empty until fetched.
+// events); empty until fetched. `stepsReport`: the printer's steps/mm as
+// last read back (snapshot, then steps_per_mm events); null while not
+// connected.
 interface PrinterState {
   profile: PrinterProfile | null
   profiles: PrinterProfile[]
+  stepsReport: StepsPerMmReport | null
   setProfile: (profile: PrinterProfile) => void
   setProfiles: (profiles: PrinterProfile[]) => void
+  setStepsReport: (report: StepsPerMmReport | null) => void
 }
 
 export const usePrinter = create<PrinterState>()((set) => ({
   profile: null,
   profiles: [],
+  stepsReport: null,
   setProfiles: (profiles) => set({ profiles }),
+  setStepsReport: (stepsReport) => set({ stepsReport }),
   setProfile: (profile) => {
     set({ profile })
     // Keep the selection to the profile's nozzles

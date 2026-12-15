@@ -241,9 +241,13 @@ async def test_idle_reconnect_resets_calibration(client, printer, events):
     assert app.state.session.calibrated is False
     published = events()
     assert {"type": "printer", "connected": True, "port": "/dev/fake"} in published
+    # The reopened port gets the profile's steps/mm first, read back
+    assert fresh.written[:2] == ["M92 X800 Y800 Z800 A800 B800 C800", "M92"]
     # (Ignoring serial log entries, e.g. the M155 sent after reconnecting,
-    # and the temperature status, which also follows the reconnect.)
-    published = [e for e in published if e["type"] not in ("serial_log", "temperature_status")]
+    # the temperature status, which also follows the reconnect, and the
+    # steps/mm read back.)
+    ignored = ("serial_log", "temperature_status", "steps_per_mm")
+    published = [e for e in published if e["type"] not in ignored]
     assert published[-1] == {
         "type": "calibration",
         "value": "uncalibrated",

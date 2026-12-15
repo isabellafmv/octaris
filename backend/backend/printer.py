@@ -34,6 +34,20 @@ NOZZLE_AXIS_LETTERS = ("Z", "A", "B", "C", "I", "J", "K", "U", "V", "W", "D")
 MAX_NOZZLES = 6
 # Steps/mm sent for every axis on connect (M92), unless a profile sets its own
 DEFAULT_STEPS_PER_MM = 800.0
+# Longest M92 sent in one line. Marlin cuts a longer line off (MAX_CMD_SIZE is
+# 96 with the line number and checksum), which would set the last axis to a
+# wrong value, so a profile with many axes gets several M92 lines.
+MAX_M92_LENGTH = 80
+
+# ---------------------------------------------------------------------------
+# LAB: STILL BEING CONFIRMED. Whether the Printess 2.0 uses the steps/mm
+# compiled into its firmware ("Use the printer's own steps/mm" on by
+# default): Octaris then never sends it M92, as Pronterface doesn't, and only
+# reads the values back. Set to False if the 2.0 firmware turns out not to
+# have 3200 steps/mm compiled in. (Changing it in the app for one installation
+# is kept in settings.json and wins over this default.)
+PRINTESS_2_USES_PRINTER_STEPS = True
+# ---------------------------------------------------------------------------
 # The id of the profile edited in the app
 CUSTOM_PROFILE_ID = "custom"
 CUSTOM_PROFILE_NAME = "Custom"
@@ -164,6 +178,11 @@ class PrinterProfile(BaseModel):
     # Steps/mm of every axis, sent with M92 on connect (EEPROM is disabled
     # on the board)
     steps_per_mm: float = Field(default=DEFAULT_STEPS_PER_MM, gt=0)
+    # "Use the printer's own steps/mm": never send M92 for this profile, only
+    # read the printer's values back (and warn when they differ from
+    # steps_per_mm). Off for the Printess 1.0, whose firmware relies on the
+    # M92; see PRINTESS_2_USES_PRINTER_STEPS for the 2.0.
+    use_printer_steps: bool = False
 
     @model_validator(mode="after")
     def _check_nozzles(self) -> PrinterProfile:
@@ -184,10 +203,23 @@ class PrinterProfile(BaseModel):
         return Axes.of(self.nozzles)
 
     @property
-    def steps_per_mm_command(self) -> str:
-        """The M92 sent on connect: X, Y and every axis of the profile."""
-        steps = f"{self.steps_per_mm:g}"
-        return "M92 " + " ".join(f"{axis}{steps}" for axis in self.axes.all)
+    def expected_steps_per_mm(self) -> dict[str, float]:
+        """Steps/mm of X, Y and every axis of the profile, as the printer
+        should report them."""
+        return dict.fromkeys(self.axes.all, self.steps_per_mm)
+
+    @property
+    def steps_per_mm_commands(self) -> list[str]:
+        """The M92 lines that set X, Y and every axis of the profile: one,
+        unless it would be longer than MAX_M92_LENGTH."""
+        words = [f"{axis}{steps_text(self.steps_per_mm)}" for axis in self.axes.all]
+        lines: list[str] = []
+        for word in words:
+            if lines and len(lines[-1]) + 1 + len(word) <= MAX_M92_LENGTH:
+                lines[-1] += " " + word
+            else:
+                lines.append("M92 " + word)
+        return lines
 
     def nozzle(self, nozzle_id: str) -> NozzleSpec:
         for nozzle in self.nozzles:
@@ -243,10 +275,17 @@ PRINTESS_2: dict[str, Any] = {
     "build_volume": {"x": 200.0, "y": 200.0, "z": 60.0},
     "nozzle_offset_measured": True,
     "steps_per_mm": 3200.0,
+    "use_printer_steps": PRINTESS_2_USES_PRINTER_STEPS,
 }
 
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {p["id"]: p for p in (PRINTESS_1, PRINTESS_2)}
 DEFAULT_PROFILE = PRINTESS_1["id"]
+
+
+def steps_text(value: float) -> str:
+    """A steps/mm value as written in M92: 3200, 3200.5 or 0.25, never in
+    exponent form (`:g` writes 1e+06, which Marlin may misread)."""
+    return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
 def _merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -314,10 +353,11 @@ def custom_profile(
     nozzle_offset_measured: bool,
     bed: BedFields | dict[str, Any] | None = None,
     steps_per_mm: float | None = None,
+    use_printer_steps: bool | None = None,
 ) -> PrinterProfile:
-    """The Custom profile: `base`'s build volume, with these nozzles, `bed`
-    and `steps_per_mm` (None: `base`'s). Raises pydantic.ValidationError
-    for invalid nozzles, bed limits or steps/mm."""
+    """The Custom profile: `base`'s build volume, with these nozzles, `bed`,
+    `steps_per_mm` and `use_printer_steps` (None: `base`'s). Raises
+    pydantic.ValidationError for invalid nozzles, bed limits or steps/mm."""
     data = base.model_dump()
     data.update(
         id=CUSTOM_PROFILE_ID,
@@ -329,4 +369,6 @@ def custom_profile(
         data["bed"] = bed.model_dump() if isinstance(bed, BaseModel) else bed
     if steps_per_mm is not None:
         data["steps_per_mm"] = steps_per_mm
+    if use_printer_steps is not None:
+        data["use_printer_steps"] = use_printer_steps
     return PrinterProfile.model_validate(data)

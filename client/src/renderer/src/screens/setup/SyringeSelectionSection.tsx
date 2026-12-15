@@ -11,10 +11,13 @@ import {
   bedDraftFrom,
   canAdd,
   draftsFrom,
+  formatSteps,
   isChanged,
   isValid,
   newDraft,
   stepsDraftFrom,
+  stepsRows,
+  stepsStatus,
   toRequest,
   validateBed,
   validateDrafts,
@@ -31,9 +34,11 @@ const errorMessage = (e: unknown, fallback: string): string =>
 
 export function SyringeSelectionSection({
   printStatus,
+  printerConnected,
   onError
 }: {
   printStatus: PrintStatus
+  printerConnected: boolean
   onError: (msg: string) => void
 }): React.JSX.Element {
   const profile = usePrinter((s) => s.profile)
@@ -84,6 +89,7 @@ export function SyringeSelectionSection({
           profile={profile}
           compact={compact}
           printing={printing}
+          printerConnected={printerConnected}
           onDone={() => setEditing(false)}
           onError={onError}
         />
@@ -171,12 +177,14 @@ function SetupEditor({
   profile,
   compact,
   printing,
+  printerConnected,
   onDone,
   onError
 }: {
   profile: PrinterProfile
   compact: boolean
   printing: boolean
+  printerConnected: boolean
   onDone: () => void
   onError: (msg: string) => void
 }): React.JSX.Element {
@@ -298,8 +306,20 @@ function SetupEditor({
         }
       />
 
-      <StepsField steps={steps} error={stepsError} disabled={locked} onChange={setSteps} />
+      <StepsField
+        steps={steps}
+        error={stepsError}
+        disabled={locked}
+        usePrinterSteps={profile.use_printer_steps ?? false}
+        onChange={setSteps}
+      />
 
+      <PrinterSteps
+        profile={profile}
+        connected={printerConnected}
+        printing={printing}
+        onError={onError}
+      />
       <p className="text-[10px] text-center text-text-subtle max-w-sm">
         {printing
           ? 'Stop the print to change the printer setup.'
@@ -476,16 +496,109 @@ function BedFields({
   )
 }
 
-// Steps/mm of every axis, X/Y included: sent as M92 on connect and on saving
+// The option "Use the printer's own steps/mm" for the profile being edited
+// (applied at once, not on Save), and the steps/mm the printer reports,
+// read-only, with Refresh
+function PrinterSteps({
+  profile,
+  connected,
+  printing,
+  onError
+}: {
+  profile: PrinterProfile
+  connected: boolean
+  printing: boolean
+  onError: (msg: string) => void
+}): React.JSX.Element {
+  const report = usePrinter((s) => s.stepsReport)
+  const [busy, setBusy] = useState(false)
+  // A report read for another profile (the editor shows this one)
+  const current = report?.profile === profile.id ? report : null
+  const rows = stepsRows(current)
+
+  const run = async (action: () => Promise<unknown>, fallback: string): Promise<void> => {
+    setBusy(true)
+    try {
+      // The printer_profile and steps_per_mm events update the stores
+      await action()
+    } catch (e) {
+      onError(errorMessage(e, fallback))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <fieldset className="flex flex-col items-center gap-1.5 max-w-sm">
+      <legend className="sr-only">Steps per mm on the printer</legend>
+      <label className="flex items-center gap-1.5 text-xs text-text-secondary">
+        <input
+          type="checkbox"
+          checked={profile.use_printer_steps ?? false}
+          disabled={busy || printing}
+          onChange={(e) =>
+            run(
+              () => api.setUsePrinterSteps(profile.id, e.target.checked),
+              'Could not change the steps/mm option'
+            )
+          }
+        />
+        Use the printer&apos;s own steps/mm
+      </label>
+      <p className="text-[10px] text-center text-text-subtle">
+        {profile.use_printer_steps
+          ? `Octaris never sends M92 for the ${profile.name}; it only reads the printer's values and warns if they differ.`
+          : `Octaris sends the ${profile.name}'s steps/mm (M92) on connect and on switching, and reads them back.`}
+      </p>
+
+      <div className="flex items-center gap-2 text-[10px] font-semibold tracking-widest uppercase text-text-muted">
+        On the printer
+        <button
+          onClick={() => run(() => api.readStepsPerMm(), 'Could not read the steps/mm')}
+          disabled={busy || !connected || printing}
+          title={!connected ? 'Connect the printer first' : undefined}
+          className="px-2 py-0.5 rounded-md normal-case tracking-normal bg-surface-sunken text-text disabled:opacity-40"
+        >
+          {busy ? 'Reading…' : 'Refresh'}
+        </button>
+      </div>
+      {rows.length > 0 && (
+        <div className="flex flex-wrap justify-center gap-x-3 gap-y-0.5 text-[10px]">
+          {rows.map((row) => (
+            <span
+              key={row.axis}
+              title={row.mismatch ? `Expected ${formatSteps(row.expected)}` : undefined}
+              className={row.mismatch ? 'text-danger font-semibold' : 'text-text-secondary'}
+            >
+              {row.axis} {row.reported === null ? '—' : formatSteps(row.reported)}
+            </span>
+          ))}
+        </div>
+      )}
+      <p
+        className={`text-[10px] text-center ${
+          current?.mismatches.length ? 'text-danger' : 'text-text-subtle'
+        }`}
+      >
+        {stepsStatus(current, connected)}
+      </p>
+    </fieldset>
+  )
+}
+
+// Steps/mm of every axis, X/Y included: sent as M92 on connect and on
+// saving, unless the profile uses the printer's own
 function StepsField({
   steps,
   error,
   disabled,
+  usePrinterSteps,
   onChange
 }: {
   steps: string
   error: string | undefined
   disabled: boolean
+  usePrinterSteps: boolean
   onChange: (value: string) => void
 }): React.JSX.Element {
   return (
@@ -507,7 +620,9 @@ function StepsField({
       </label>
       {error && <p className="text-[10px] leading-tight text-center text-danger">{error}</p>}
       <p className="text-[10px] text-center text-text-subtle max-w-sm">
-        Every axis, X and Y included; sent to the printer (M92) on connect and on saving.
+        {usePrinterSteps
+          ? 'Every axis, X and Y included; what the printer should report (not sent).'
+          : 'Every axis, X and Y included; sent to the printer (M92) on connect and on saving.'}
       </p>
     </div>
   )

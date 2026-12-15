@@ -1272,13 +1272,98 @@
       },
       "put": {
         "summary": "Select Printer",
-        "description": "Select another printer profile, kept across restarts (settings.json;\nuntil one is chosen in the app, config.json's printer_profile is used).\nResets the calibration and any resume checkpoint, unloads the loaded\nprint, and sends a connected printer the profile's steps/mm (M92).\nRefused during a print.",
+        "description": "Select another printer profile, kept across restarts (settings.json;\nuntil one is chosen in the app, config.json's printer_profile is used).\nResets the calibration and any resume checkpoint, unloads the loaded\nprint, and sends a connected printer the profile's steps/mm (M92;\nnot for a profile that uses the printer's own), then reads them back,\nwith a warning event if they differ. Refused during a print.",
         "operationId": "select_printer_printer_put",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SelectProfileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrinterProfile"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/steps-per-mm": {
+      "get": {
+        "summary": "Get Steps Per Mm",
+        "description": "The printer's steps/mm as last read back, against the selected\nprofile's; null while not connected. Sends nothing.",
+        "operationId": "get_steps_per_mm_printer_steps_per_mm_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/StepsPerMmReport"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Steps Per Mm Printer Steps Per Mm Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/steps-per-mm/read": {
+      "post": {
+        "summary": "Read Steps Per Mm",
+        "description": "Read the printer's steps/mm back now (a bare M92) and compare them\nwith the selected profile's; a mismatch also sends a warning event.\n400 when not connected, 409 while printing.",
+        "operationId": "read_steps_per_mm_printer_steps_per_mm_read_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepsPerMmReport"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/printer/use-printer-steps": {
+      "put": {
+        "summary": "Set Use Printer Steps",
+        "description": "Turn \"Use the printer's own steps/mm\" on or off for a profile (built\nin, or Custom): on, Octaris never sends it M92 and only reads the\nvalues back. Kept in settings.json. For the selected profile a\nconnected printer is sent its M92 (off) or only read back (on).\nRefused during a print.",
+        "operationId": "set_use_printer_steps_printer_use_printer_steps_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsePrinterStepsRequest"
               }
             }
           },
@@ -1779,6 +1864,17 @@
               }
             ],
             "title": "Steps Per Mm"
+          },
+          "use_printer_steps": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Use Printer Steps"
           }
         },
         "type": "object",
@@ -2797,6 +2893,11 @@
             "exclusiveMinimum": 0,
             "title": "Steps Per Mm",
             "type": "number"
+          },
+          "use_printer_steps": {
+            "default": false,
+            "title": "Use Printer Steps",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3334,6 +3435,16 @@
               }
             ],
             "title": "Firmware"
+          },
+          "steps_per_mm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepsPerMmReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3355,6 +3466,103 @@
         ],
         "title": "Snapshot",
         "description": "Current connection and print state."
+      },
+      "StepsPerMmMismatch": {
+        "properties": {
+          "axis": {
+            "title": "Axis",
+            "type": "string"
+          },
+          "reported": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported"
+          },
+          "expected": {
+            "title": "Expected",
+            "type": "number"
+          }
+        },
+        "required": [
+          "axis",
+          "reported",
+          "expected"
+        ],
+        "title": "StepsPerMmMismatch",
+        "type": "object"
+      },
+      "StepsPerMmReport": {
+        "description": "The steps/mm the printer reported (a bare M92 sent to read them back)\nagainst the selected profile's.",
+        "properties": {
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "use_printer_steps": {
+            "title": "Use Printer Steps",
+            "type": "boolean"
+          },
+          "expected": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Expected",
+            "type": "object"
+          },
+          "reported": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported"
+          },
+          "mismatches": {
+            "items": {
+              "$ref": "#/components/schemas/StepsPerMmMismatch"
+            },
+            "title": "Mismatches",
+            "type": "array"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "profile",
+          "use_printer_steps",
+          "expected",
+          "reported",
+          "mismatches",
+          "read_at"
+        ],
+        "title": "StepsPerMmReport",
+        "type": "object"
       },
       "StopResponse": {
         "properties": {
@@ -3655,6 +3863,25 @@
           "preview_lines"
         ],
         "title": "UploadResult"
+      },
+      "UsePrinterStepsRequest": {
+        "properties": {
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          }
+        },
+        "type": "object",
+        "required": [
+          "profile",
+          "enabled"
+        ],
+        "title": "UsePrinterStepsRequest",
+        "description": "Turn \"Use the printer's own steps/mm\" on or off for one profile."
       },
       "ValidationError": {
         "properties": {
@@ -4149,6 +4376,17 @@
             "default": null,
             "title": "Firmware"
           },
+          "steps_per_mm": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepsPerMmReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "type": {
             "const": "snapshot",
             "default": "snapshot",
@@ -4203,6 +4441,33 @@
           "value"
         ],
         "title": "StatusEvent",
+        "type": "object"
+      },
+      "StepsPerMmEvent": {
+        "description": "The printer's steps/mm were read back (on connect, on a change of\nprofile, after an M92, or on request); report is None once the printer\ndisconnects. A mismatch also sends a warning event.",
+        "properties": {
+          "type": {
+            "const": "steps_per_mm",
+            "default": "steps_per_mm",
+            "title": "Type",
+            "type": "string"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepsPerMmReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "report"
+        ],
+        "title": "StepsPerMmEvent",
         "type": "object"
       },
       "StopEvent": {
@@ -4499,6 +4764,7 @@
             "settings": "#/components/schemas/SettingsEvent",
             "snapshot": "#/components/schemas/SnapshotEvent",
             "status": "#/components/schemas/StatusEvent",
+            "steps_per_mm": "#/components/schemas/StepsPerMmEvent",
             "stop": "#/components/schemas/StopEvent",
             "temperature": "#/components/schemas/TemperatureEvent",
             "temperature_status": "#/components/schemas/TemperatureStatusEvent",
@@ -4555,6 +4821,9 @@
           },
           {
             "$ref": "#/components/schemas/PrinterProfilesEvent"
+          },
+          {
+            "$ref": "#/components/schemas/StepsPerMmEvent"
           },
           {
             "$ref": "#/components/schemas/PrintEndEvent"

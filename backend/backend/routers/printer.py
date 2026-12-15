@@ -2,7 +2,13 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from backend.printer import CUSTOM_PROFILE_ID, PrinterProfile
 from backend.routers import get_session
-from backend.schemas import CustomProfileRequest, PrinterProfilesResponse, SelectProfileRequest
+from backend.schemas import (
+    CustomProfileRequest,
+    PrinterProfilesResponse,
+    SelectProfileRequest,
+    StepsPerMmReport,
+    UsePrinterStepsRequest,
+)
 from backend.session import PrinterSession
 
 router = APIRouter(prefix="/printer")
@@ -20,9 +26,38 @@ async def select_printer(body: SelectProfileRequest, session: PrinterSession = D
     """Select another printer profile, kept across restarts (settings.json;
     until one is chosen in the app, config.json's printer_profile is used).
     Resets the calibration and any resume checkpoint, unloads the loaded
-    print, and sends a connected printer the profile's steps/mm (M92).
-    Refused during a print."""
+    print, and sends a connected printer the profile's steps/mm (M92;
+    not for a profile that uses the printer's own), then reads them back,
+    with a warning event if they differ. Refused during a print."""
     return await session.select_profile(body.profile)
+
+
+@router.get("/steps-per-mm", response_model=StepsPerMmReport | None)
+async def get_steps_per_mm(session: PrinterSession = Depends(get_session)):
+    """The printer's steps/mm as last read back, against the selected
+    profile's; null while not connected. Sends nothing."""
+    return session.steps_report
+
+
+@router.post("/steps-per-mm/read", response_model=StepsPerMmReport)
+async def read_steps_per_mm(session: PrinterSession = Depends(get_session)):
+    """Read the printer's steps/mm back now (a bare M92) and compare them
+    with the selected profile's; a mismatch also sends a warning event.
+    400 when not connected, 409 while printing."""
+    return await session.read_steps_per_mm()
+
+
+@router.put("/use-printer-steps", response_model=PrinterProfile)
+async def set_use_printer_steps(body: UsePrinterStepsRequest, session: PrinterSession = Depends(get_session)):
+    """Turn "Use the printer's own steps/mm" on or off for a profile (built
+    in, or Custom): on, Octaris never sends it M92 and only reads the
+    values back. Kept in settings.json. For the selected profile a
+    connected printer is sent its M92 (off) or only read back (on).
+    Refused during a print."""
+    try:
+        return await session.set_use_printer_steps(body.profile, body.enabled)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Couldn't save the printer profile: {exc}") from exc
 
 
 @router.get("/profiles", response_model=PrinterProfilesResponse)
@@ -48,7 +83,12 @@ async def save_custom_profile(body: CustomProfileRequest, session: PrinterSessio
     steps/mm above 0."""
     try:
         return await session.save_custom_profile(
-            body.nozzles, body.nozzle_offset_measured, body.base, body.bed, body.steps_per_mm
+            body.nozzles,
+            body.nozzle_offset_measured,
+            body.base,
+            body.bed,
+            body.steps_per_mm,
+            body.use_printer_steps,
         )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Couldn't save the printer profile: {exc}") from exc

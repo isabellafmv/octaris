@@ -81,7 +81,14 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
         return
       }
       // The printer profile goes to its own store, read where it's drawn
-      if (data.type === 'snapshot') usePrinter.getState().setProfile(data.printer)
+      if (data.type === 'snapshot') {
+        usePrinter.getState().setProfile(data.printer)
+        usePrinter.getState().setStepsReport(data.steps_per_mm ?? null)
+      }
+      if (data.type === 'steps_per_mm') {
+        usePrinter.getState().setStepsReport(data.report)
+        return
+      }
       if (data.type === 'printer_profile') {
         usePrinter.getState().setProfile(data.printer)
         return

@@ -32,7 +32,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -99,7 +99,7 @@ SLOW_COMMANDS = frozenset({"G28", "G4", "M400", "M109", "M190"})
 SLOW_REPLY_DEADLINE_S = 300.0
 # Queries answered straight away, without waiting for moves. A firmware that
 # never answers one would otherwise hold the line for REPLY_DEADLINE_S.
-QUICK_COMMANDS = frozenset({"M105", "M115", "M155"})
+QUICK_COMMANDS = frozenset({"M105", "M115", "M155", "M503"})
 QUICK_REPLY_DEADLINE_S = 5.0
 SERIAL_LOG_MAX_ENTRIES = 500
 # Numbered lines kept for answering resend requests.
@@ -173,6 +173,9 @@ def reply_deadline_s(line: str) -> float:
     if command and command[0].upper() in SLOW_COMMANDS:
         return SLOW_REPLY_DEADLINE_S
     if command and command[0].upper() in QUICK_COMMANDS:
+        return QUICK_REPLY_DEADLINE_S
+    if command == ["M92"] or command == ["m92"]:
+        # A bare M92 only reports the steps/mm (with arguments it sets them)
         return QUICK_REPLY_DEADLINE_S
     return REPLY_DEADLINE_S
 
@@ -402,6 +405,10 @@ class SerialManager:
         # port can reset the board, losing its position and G92 zero, so the
         # app only allows it while no print is active.
         self._can_reconnect = can_reconnect or (lambda: True)
+        # Run right after the port was reopened by itself (see reconnect),
+        # before the command that reopened it goes out: gets a send for its
+        # own lines (the session sends the steps/mm with it)
+        self._on_reopen: Callable[[Callable[[str], Awaitable[str]]], Awaitable[None]] | None = None
         # Where the printer was last commanded to go, from every line written
         # (G-code semantics via gcode_processor.step) and every M114 reply.
         # Axes are None while unknown.
@@ -517,6 +524,11 @@ class SerialManager:
     async def disconnect(self) -> None:
         async with self._connect_lock:
             was_open = self._serial is not None
+            # Disconnecting the virtual printer powers it off: it forgets
+            # its steps/mm (a port lost and reopened by itself doesn't)
+            power_off = getattr(self._serial, "power_off", None)
+            if callable(power_off):
+                power_off()
             self._close(SerialError("Disconnected"))
             self._port = None
             if was_open:
@@ -556,7 +568,28 @@ class SerialManager:
         """Reconnect using the last-known port and baud rate."""
         if not self._port or not self._can_reconnect():
             return False
-        return await self.try_reconnect(self._port, self._baud_rate)
+        if not await self.try_reconnect(self._port, self._baud_rate):
+            return False
+        if self._on_reopen is not None:
+            try:
+                await self._on_reopen(self._send_held)
+            except SerialError as exc:
+                logger.warning("Setting up the reopened port failed: %s", exc)
+        return self.is_connected
+
+    def set_on_reopen(self, handler: Callable[[Callable[[str], Awaitable[str]]], Awaitable[None]]) -> None:
+        """Have `handler` run whenever the port is reopened by itself (not
+        by connect()), before anything else is sent. It gets a send for its
+        own lines: the send lock is already held."""
+        self._on_reopen = handler
+
+    async def _send_held(self, line: str) -> str:
+        """send() for the reopen handler, which runs with _send_lock held."""
+        try:
+            return await self._transact(line.strip(), False, True)
+        except _PortLost as exc:
+            self._handle_disconnect(self._serial)
+            raise SerialError(f"Connection lost: {exc}") from exc
 
     async def try_reconnect(self, port: str, baud_rate: int) -> bool:
         for attempt in range(1, RECONNECT_ATTEMPTS + 1):

@@ -71,6 +71,10 @@ export type CalibrationEvent = Schemas['CalibrationEvent']
 export type PrinterProfileEvent = Schemas['PrinterProfileEvent']
 // The list of profiles changed (the Custom profile was saved or reset)
 export type PrinterProfilesEvent = Schemas['PrinterProfilesEvent']
+// The steps/mm the printer reported (a bare M92) against the profile's
+export type StepsPerMmReport = Schemas['StepsPerMmReport']
+// They were read back; report is null once the printer disconnects
+export type StepsPerMmEvent = Schemas['StepsPerMmEvent']
 export type PrintEndEvent = Schemas['PrintEndEvent']
 export type PrintResumedEvent = Schemas['PrintResumedEvent']
 export type WsEvent = Schemas['WsEvent']

@@ -33,6 +33,10 @@ class PrinterSettings(BaseModel):
     # when it is used, so a profile that no longer validates is dropped
     # with a log message rather than making settings.json unreadable.
     custom: dict[str, Any] | None = None
+    # "Use the printer's own steps/mm" for a built-in (or config.json)
+    # profile, by id, where it was changed in the app from the profile's
+    # default. The Custom profile keeps its own, in `custom`.
+    use_printer_steps: dict[str, bool] = {}
 
 
 def default_settings_path() -> Path:

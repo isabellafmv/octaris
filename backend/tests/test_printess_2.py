@@ -56,14 +56,15 @@ def test_the_printess_2_profile():
     ]
     assert PRINTESS_2.nozzle_offset_measured
     assert AXES.all == ("X", "Y", "Z", "A", "B", "C", "U", "V", "W", "D")
-    assert PRINTESS_2.steps_per_mm_command == M92
+    assert PRINTESS_2.steps_per_mm_commands == [M92]
     bed = PRINTESS_2.bed
     assert [(r.min, r.max) for r in (bed.x, bed.y, bed.z)] == [(-100, 100), (-100, 100), (0, 60)]
     assert PRINTESS_2.build_volume == BuildVolume(x=200, y=200, z=60)
 
 
 def test_printess_1_is_unchanged():
-    assert PRINTESS_1.steps_per_mm_command == "M92 X800 Y800 Z800 A800 B800 C800"
+    assert PRINTESS_1.steps_per_mm_commands == ["M92 X800 Y800 Z800 A800 B800 C800"]
+    assert not PRINTESS_1.use_printer_steps
     assert PRINTESS_1.build_volume == BuildVolume(x=60, y=60, z=60)
 
 
@@ -74,6 +75,10 @@ async def test_listed_next_to_printess_1(client):
 
 
 async def test_m92_with_3200_on_select_and_on_connect(client, monkeypatch):
+    """With "Use the printer's own steps/mm" off for the 2.0 (see
+    test_steps_option for the default, on)."""
+    resp = await client.put("/printer/use-printer-steps", json={"profile": "printess-2", "enabled": False})
+    assert resp.status_code == 200, resp.text
     # A closed virtual printer stays closed: each connect opens a new one
     printers: list[VirtualPrinter] = []
 
@@ -84,16 +89,16 @@ async def test_m92_with_3200_on_select_and_on_connect(client, monkeypatch):
     monkeypatch.setattr("backend.serial_manager._open_port", open_port)
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
     printer = printers[-1]
-    assert printer.executed[-1] == "M92 X800 Y800 Z800 A800 B800 C800"
+    assert printer.executed[-2:] == ["M92 X800 Y800 Z800 A800 B800 C800", "M92"]
 
     await select_printess_2(client)
-    assert printer.executed[-1] == M92
+    assert printer.executed[-2:] == [M92, "M92"]
     assert printer.steps_per_mm == dict.fromkeys(AXES.all, 3200)
 
     await client.post("/disconnect")
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
     assert len(printers) == 2
-    assert printers[-1].executed[-1] == M92
+    assert printers[-1].executed[-2:] == [M92, "M92"]
 
 
 async def test_jogs_keep_to_the_bed_once_zeroed(client, printer):
@@ -252,18 +257,18 @@ async def test_steps_per_mm_is_saved_and_sent(client, monkeypatch, data_dir):
     monkeypatch.setattr("backend.serial_manager._open_port", lambda port, baud: printer)
     assert (await client.post("/connect", json={"port": "/dev/fake"})).status_code == 200
 
-    resp = await save(client, steps_per_mm=1600)
+    resp = await save(client, steps_per_mm=1600, use_printer_steps=False)
 
     assert resp.status_code == 200, resp.text
     assert resp.json()["steps_per_mm"] == 1600
-    assert printer.executed[-1] == "M92 X1600 Y1600 Z1600 A1600 B1600 C1600 U1600 V1600 W1600 D1600"
+    assert printer.executed[-2:] == ["M92 X1600 Y1600 Z1600 A1600 B1600 C1600 U1600 V1600 W1600 D1600", "M92"]
     stored = json.loads((data_dir / "settings.json").read_text())
     assert stored["printer"]["custom"]["steps_per_mm"] == 1600
 
     # Left out: the Custom profile's so far
     resp = await client.put("/printer/custom", json={"nozzles": stored["printer"]["custom"]["nozzles"][:2]})
     assert resp.json()["steps_per_mm"] == 1600
-    assert printer.executed[-1] == "M92 X1600 Y1600 Z1600 A1600 U1600 V1600"
+    assert printer.executed[-2:] == ["M92 X1600 Y1600 Z1600 A1600 U1600 V1600", "M92"]
 
 
 async def test_steps_per_mm_left_out_is_the_base_profiles(client):
