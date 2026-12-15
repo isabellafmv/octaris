@@ -65,9 +65,12 @@ jobs:
       - name: Install client dependencies
         run: npm ci
         working-directory: client
+      # The same pinned versions as CI: unpinned ones (".[dev]") can produce a
+      # slightly different OpenAPI schema and fail test_openapi
       - name: Backend tests
         run: |
-          pip install -e ".[dev]"
+          pip install -r requirements-dev.txt
+          pip install --no-deps -e .
           pytest -q
         working-directory: backend
       # Fails with a clear message until CuraEngine.exe is committed (see docs/DEVELOPMENT.md)
