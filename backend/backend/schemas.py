@@ -154,6 +154,34 @@ class Settings(BaseModel):
 NozzleCalibration = dict[str, bool]
 
 
+class StepsPerMmMismatch(BaseModel):
+    axis: str
+    # None: the printer didn't report this axis
+    reported: float | None
+    expected: float
+
+
+class StepsPerMmReport(BaseModel):
+    """The steps/mm the printer reported (a bare M92 sent to read them back)
+    against the selected profile's."""
+
+    # The profile it was compared with
+    profile: str
+    # The profile uses the printer's own steps/mm: Octaris sends it no M92
+    use_printer_steps: bool
+    # X, Y and every axis of the profile
+    expected: dict[str, float]
+    # By axis, as the printer reported them; None if it reported none
+    reported: dict[str, float] | None
+    # The profile's axes whose reported value differs (or is missing);
+    # empty when nothing was reported
+    mismatches: list[StepsPerMmMismatch]
+    # When they were read (ISO 8601, UTC)
+    read_at: str
+    # Why nothing was reported (no reply, or no M92 line in it)
+    error: str | None = None
+
+
 class Snapshot(BaseModel):
     """Current connection and print state."""
 
@@ -174,6 +202,9 @@ class Snapshot(BaseModel):
     stop_reason: str | None
     time_estimate_s: int | None
     settings: Settings
+    # The printer's steps/mm as last read back; None while not connected or
+    # not read yet
+    steps_per_mm: StepsPerMmReport | None = None
 
 
 # --- events -------------------------------------------------------------------------
@@ -299,6 +330,15 @@ class PrinterProfilesEvent(Event):
     profiles: list[PrinterProfile]
 
 
+class StepsPerMmEvent(Event):
+    """The printer's steps/mm were read back (on connect, on a change of
+    profile, after an M92, or on request); report is None once the printer
+    disconnects. A mismatch also sends a warning event."""
+
+    type: Literal["steps_per_mm"] = "steps_per_mm"
+    report: StepsPerMmReport | None
+
+
 class PrintEndEvent(Event):
     """A print ended; resume_line is where a resumable stop halted."""
 
@@ -330,6 +370,7 @@ WsEvent = Annotated[
     | CalibrationEvent
     | PrinterProfileEvent
     | PrinterProfilesEvent
+    | StepsPerMmEvent
     | PrintEndEvent
     | PrintResumedEvent,
     Field(discriminator="type"),
@@ -405,6 +446,16 @@ class CustomProfileRequest(BaseModel):
     # Of every axis, X/Y included (sent as M92); above 0. Checked by the
     # session, which reports it in words with the other problems.
     steps_per_mm: float | None = None
+    # Use the printer's own steps/mm: never send M92 for it (default: as
+    # the profile it is copied from)
+    use_printer_steps: bool | None = None
+
+
+class UsePrinterStepsRequest(BaseModel):
+    """Turn "Use the printer's own steps/mm" on or off for one profile."""
+
+    profile: str
+    enabled: bool
 
 
 class UploadResult(BaseModel):

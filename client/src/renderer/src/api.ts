@@ -10,6 +10,7 @@ import type {
   SensorTestResponse,
   SerialLogEntry,
   Settings,
+  StepsPerMmReport,
   TemperatureHistoryResponse,
   TemperatureStatus,
   UploadResult
@@ -210,6 +211,16 @@ export const api = {
     }),
   // Delete the Custom profile and go back to the Printess 1.0
   resetCustomProfile: () => json<PrinterProfile>('/printer/custom', { method: 'DELETE' }),
+  // Read the printer's steps/mm back now (a bare M92); a mismatch also
+  // comes as a warning event
+  readStepsPerMm: () => json<StepsPerMmReport>('/printer/steps-per-mm/read', { method: 'POST' }),
+  // "Use the printer's own steps/mm" for one profile: on, no M92 is sent for it
+  setUsePrinterSteps: (profile: string, enabled: boolean) =>
+    json<PrinterProfile>('/printer/use-printer-steps', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile, enabled })
+    }),
   calibrationReset: () => json<{ status: string }>('/calibration/reset', { method: 'POST' }),
   getSettings: () => json<Settings>('/settings'),
   saveSettings: (settings: Settings) =>

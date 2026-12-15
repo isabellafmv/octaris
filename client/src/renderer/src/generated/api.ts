@@ -578,10 +578,78 @@ export interface paths {
          * @description Select another printer profile, kept across restarts (settings.json;
          *     until one is chosen in the app, config.json's printer_profile is used).
          *     Resets the calibration and any resume checkpoint, unloads the loaded
-         *     print, and sends a connected printer the profile's steps/mm (M92).
-         *     Refused during a print.
+         *     print, and sends a connected printer the profile's steps/mm (M92;
+         *     not for a profile that uses the printer's own), then reads them back,
+         *     with a warning event if they differ. Refused during a print.
          */
         put: operations["select_printer_printer_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/steps-per-mm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Steps Per Mm
+         * @description The printer's steps/mm as last read back, against the selected
+         *     profile's; null while not connected. Sends nothing.
+         */
+        get: operations["get_steps_per_mm_printer_steps_per_mm_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/steps-per-mm/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Steps Per Mm
+         * @description Read the printer's steps/mm back now (a bare M92) and compare them
+         *     with the selected profile's; a mismatch also sends a warning event.
+         *     400 when not connected, 409 while printing.
+         */
+        post: operations["read_steps_per_mm_printer_steps_per_mm_read_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/printer/use-printer-steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Use Printer Steps
+         * @description Turn "Use the printer's own steps/mm" on or off for a profile (built
+         *     in, or Custom): on, Octaris never sends it M92 and only reads the
+         *     values back. Kept in settings.json. For the selected profile a
+         *     connected printer is sent its M92 (off) or only read back (on).
+         *     Refused during a print.
+         */
+        put: operations["set_use_printer_steps_printer_use_printer_steps_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -840,6 +908,8 @@ export interface components {
             bed?: components["schemas"]["BedFields"] | null;
             /** Steps Per Mm */
             steps_per_mm?: number | null;
+            /** Use Printer Steps */
+            use_printer_steps?: boolean | null;
         };
         /** DisconnectResponse */
         DisconnectResponse: {
@@ -1203,6 +1273,11 @@ export interface components {
              * @default 800
              */
             steps_per_mm?: number;
+            /**
+             * Use Printer Steps
+             * @default false
+             */
+            use_printer_steps?: boolean;
         };
         /**
          * PrinterProfilesResponse
@@ -1384,6 +1459,44 @@ export interface components {
             /** Time Estimate S */
             time_estimate_s: number | null;
             settings: components["schemas"]["Settings"];
+            steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
+        };
+        /** StepsPerMmMismatch */
+        StepsPerMmMismatch: {
+            /** Axis */
+            axis: string;
+            /** Reported */
+            reported: number | null;
+            /** Expected */
+            expected: number;
+        };
+        /**
+         * StepsPerMmReport
+         * @description The steps/mm the printer reported (a bare M92 sent to read them back)
+         *     against the selected profile's.
+         */
+        StepsPerMmReport: {
+            /** Profile */
+            profile: string;
+            /** Use Printer Steps */
+            use_printer_steps: boolean;
+            /** Expected */
+            expected: {
+                [key: string]: number;
+            };
+            /** Reported */
+            reported: {
+                [key: string]: number;
+            } | null;
+            /** Mismatches */
+            mismatches: components["schemas"]["StepsPerMmMismatch"][];
+            /** Read At */
+            read_at: string;
+            /**
+             * Error
+             * @default null
+             */
+            error?: string | null;
         };
         /** StopResponse */
         StopResponse: {
@@ -1503,6 +1616,16 @@ export interface components {
              * @default []
              */
             warnings?: string[];
+        };
+        /**
+         * UsePrinterStepsRequest
+         * @description Turn "Use the printer's own steps/mm" on or off for one profile.
+         */
+        UsePrinterStepsRequest: {
+            /** Profile */
+            profile: string;
+            /** Enabled */
+            enabled: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -1718,6 +1841,8 @@ export interface components {
             /** Time Estimate S */
             time_estimate_s: number | null;
             settings: components["schemas"]["Settings"];
+            /** @default null */
+            steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -1736,6 +1861,20 @@ export interface components {
              * @enum {string}
              */
             value: "idle" | "slicing" | "ready" | "printing" | "paused" | "stopped" | "completed";
+        };
+        /**
+         * StepsPerMmEvent
+         * @description The printer's steps/mm were read back (on connect, on a change of
+         *     profile, after an M92, or on request); report is None once the printer
+         *     disconnects. A mismatch also sends a warning event.
+         */
+        StepsPerMmEvent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "steps_per_mm";
+            report: components["schemas"]["StepsPerMmReport"] | null;
         };
         /**
          * StopEvent
@@ -1864,7 +2003,7 @@ export interface components {
             /** Message */
             message: string;
         };
-        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"];
+        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["StepsPerMmEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"];
         /**
          * ErrorResponse
          * @description The body of every 4xx/5xx response.
@@ -2757,6 +2896,79 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SelectProfileRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrinterProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_steps_per_mm_printer_steps_per_mm_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepsPerMmReport"] | null;
+                };
+            };
+        };
+    };
+    read_steps_per_mm_printer_steps_per_mm_read_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepsPerMmReport"];
+                };
+            };
+        };
+    };
+    set_use_printer_steps_printer_use_printer_steps_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UsePrinterStepsRequest"];
             };
         };
         responses: {

@@ -17,10 +17,11 @@ def _setup_app_state():
 
 
 def receive_state_event(ws) -> dict:
-    """The next event that isn't serial traffic (log lines, temperatures)."""
+    """The next event that isn't serial traffic (log lines, temperatures,
+    the steps/mm read back on connect)."""
     while True:
         event = ws.receive_json()
-        if event["type"] not in ("serial_log", "temperature", "temperature_status"):
+        if event["type"] not in ("serial_log", "temperature", "temperature_status", "steps_per_mm"):
             return event
 
 
@@ -51,6 +52,7 @@ def test_ws_sends_snapshot_right_after_connect():
         "settings": {"temperature_sensors": False, "temperature_protocol": None, "temperature_channels": {}},
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
+        "steps_per_mm": None,
     }
 
 
@@ -76,6 +78,7 @@ def test_status_endpoint_matches_snapshot_shape():
         "settings": {"temperature_sensors": False, "temperature_protocol": None, "temperature_channels": {}},
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
+        "steps_per_mm": None,
     }
 
 

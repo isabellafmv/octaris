@@ -9,8 +9,9 @@ import logging
 import re
 import secrets
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -77,17 +78,25 @@ from backend.schemas import (
     SettingsEvent,
     Snapshot,
     StatusEvent,
+    StepsPerMmEvent,
+    StepsPerMmMismatch,
+    StepsPerMmReport,
     WarningEvent,
 )
 from backend.serial_manager import SerialError, SerialManager, reply_temperatures
-from backend.settings import PrinterSettings, SettingsStore
+from backend.settings import SettingsStore
 from backend.slicer import PrintSettings, slice_model
+from backend.steps_per_mm import READ_COMMAND, Mismatch, describe, mismatches, parse_steps_per_mm
 from backend.temperature import TargetError, TemperatureStore
 
 logger = logging.getLogger(__name__)
 
 # Where uploaded models are written for the slicer
 DATA_DIR = Path(tempfile.gettempdir()) / "octaris"
+
+# Sends one line and returns the printer's reply: SerialManager.send, or
+# the send a reopen handler gets (see SerialManager.set_on_reopen)
+Send = Callable[[str], Awaitable[str]]
 
 # The longest jog, in mm either way (the jog panel's custom step)
 MAX_JOG_MM = 200.0
@@ -219,7 +228,10 @@ class PrinterSession:
         self._custom = self._load_custom()
         # The printer: its nozzles, bed limits and build volume. The one
         # last chosen in the app, or config.json's printer_profile.
-        self.profile = self.profiles.get(settings.printer.selected or "", config.profile)
+        self.profile = self.profiles.get(settings.printer.selected or "") or self.profiles[config.profile.id]
+        # The printer's steps/mm as last read back (None: not connected, or
+        # not read since)
+        self.steps_report: StepsPerMmReport | None = None
         self.serial = serial
         self.worker = worker
         self.history = history
@@ -236,7 +248,16 @@ class PrinterSession:
         self._run_id = secrets.token_hex(4)
         serial.set_axes(self.profile.axes)
         worker.set_axes(self.profile.axes)
+        # A port the serial manager reopens by itself gets the steps/mm too,
+        # before the command that reopened it
+        serial.set_on_reopen(self._apply_steps_per_mm)
         self._check_channel_uses()
+
+    def _with_saved_option(self, profile: PrinterProfile) -> PrinterProfile:
+        saved = self.settings.printer.use_printer_steps.get(profile.id)
+        if saved is None or saved == profile.use_printer_steps:
+            return profile
+        return profile.model_copy(update={"use_printer_steps": saved})
 
     def _load_custom(self) -> PrinterProfile | None:
         saved = self.settings.printer.custom
@@ -295,6 +316,7 @@ class PrinterSession:
             settings=self.settings.current,
             printer=self.profile,
             nozzles=list(self.selected_nozzles),
+            steps_per_mm=self.steps_report,
         )
 
     # --- printer profile --------------------------------------------------------
@@ -303,7 +325,8 @@ class PrinterSession:
     def profiles(self) -> dict[str, PrinterProfile]:
         """Every profile: config.json's (the built-in ones and any it adds)
         and the Custom one, once saved."""
-        profiles = dict(self.config.profiles)
+        # config.json's, with "Use the printer's own steps/mm" as changed in the app
+        profiles = {pid: self._with_saved_option(p) for pid, p in self.config.profiles.items()}
         if self._custom is not None:
             profiles[CUSTOM_PROFILE_ID] = self._custom
         return profiles
@@ -320,7 +343,7 @@ class PrinterSession:
         if profile is None:
             raise NotReady(f"Unknown printer profile {profile_id!r} (there are {', '.join(profiles)})")
         self._refuse_during_print()
-        if profile is self.profile:
+        if profile == self.profile:
             return profile
         try:
             self.settings.save_printer(self.settings.printer.model_copy(update={"selected": profile.id}))
@@ -337,11 +360,13 @@ class PrinterSession:
         base: str | None = None,
         bed: BedFields | None = None,
         steps_per_mm: float | None = None,
+        use_printer_steps: bool | None = None,
     ) -> PrinterProfile:
         """Save the Custom profile with these nozzles (left to right), bed
         limits and steps/mm (one value for every axis) and select it, kept
-        across restarts; a connected printer is sent the new M92. Its build
-        volume (and its bed and steps/mm, without `bed` or `steps_per_mm`)
+        across restarts; a connected printer is sent the new M92 (unless
+        it uses the printer's own steps/mm). Its build volume (and its bed,
+        steps/mm and use_printer_steps, where they are None)
         are `base`'s (a profile id: the one being edited, copied into
         Custom) or, without one, the Custom profile's so far (or the
         selected one's).
@@ -359,11 +384,14 @@ class PrinterSession:
             raise NotReady(f"A printer can have at most {MAX_NOZZLES} syringes")
         source = profiles[base] if base is not None else self._custom or self.profile
         try:
-            profile = custom_profile(source, nozzles, nozzle_offset_measured, bed, steps_per_mm)
+            profile = custom_profile(
+                source, nozzles, nozzle_offset_measured, bed, steps_per_mm, use_printer_steps
+            )
         except ValidationError as exc:
             raise NotReady(profile_errors(exc)) from exc
         self._refuse_during_print()
-        self.settings.save_printer(PrinterSettings(selected=CUSTOM_PROFILE_ID, custom=profile.model_dump()))
+        update = {"selected": CUSTOM_PROFILE_ID, "custom": profile.model_dump()}
+        self.settings.save_printer(self.settings.printer.model_copy(update=update))
         self._custom = profile
         await self._use_profile(profile)
         self._publish_profiles()
@@ -374,8 +402,10 @@ class PrinterSession:
         config.json has it). Raises Conflict during a print and OSError if
         settings.json can't be written."""
         self._refuse_during_print()
-        printess = self.config.profiles[DEFAULT_PROFILE]
-        self.settings.save_printer(PrinterSettings(selected=DEFAULT_PROFILE, custom=None))
+        printess = self._with_saved_option(self.config.profiles[DEFAULT_PROFILE])
+        self.settings.save_printer(
+            self.settings.printer.model_copy(update={"selected": DEFAULT_PROFILE, "custom": None})
+        )
         self._custom = None
         if self.profile.id != printess.id:
             await self._use_profile(printess)
@@ -385,7 +415,8 @@ class PrinterSession:
     async def _use_profile(self, profile: PrinterProfile) -> None:
         """Make `profile` the printer's: its axes are tracked, calibration
         and checkpoint are reset and the loaded print is unloaded, and a
-        connected printer is sent its steps/mm, for its axes."""
+        connected printer is sent its steps/mm, for its axes (unless it
+        uses the printer's own), and they are read back."""
         self.profile = profile
         self._calibration_nozzles = (profile.nozzles[0].id,)
         self.worker.invalidate_checkpoint("The printer profile was changed")
@@ -398,7 +429,43 @@ class PrinterSession:
         self._publish(PrinterProfileEvent(printer=profile))
         self._check_channel_uses()
         if self.serial.is_connected:
-            await self._send_steps_per_mm()
+            await self._apply_steps_per_mm()
+        elif self.steps_report is not None:
+            # Read for another profile
+            self._set_steps_report(None)
+
+    async def set_use_printer_steps(self, profile_id: str, enabled: bool) -> PrinterProfile:
+        """Turn "Use the printer's own steps/mm" on or off for a profile,
+        kept across restarts (settings.json; the Custom profile's in the
+        profile itself). For the selected profile, a connected printer is
+        sent its M92 (turned off) or only read back (turned on), with a
+        warning if its values differ. Raises NotReady for an unknown id and
+        Conflict during a print."""
+        profile = self.profiles.get(profile_id)
+        if profile is None:
+            raise NotReady(f"Unknown printer profile {profile_id!r} (there are {', '.join(self.profiles)})")
+        self._refuse_during_print()
+        updated = profile.model_copy(update={"use_printer_steps": enabled})
+        printer = self.settings.printer
+        if profile_id == CUSTOM_PROFILE_ID:
+            self.settings.save_printer(printer.model_copy(update={"custom": updated.model_dump()}))
+            self._custom = updated
+        else:
+            saved = dict(printer.use_printer_steps)
+            # Only a change from the profile's default is kept, so the
+            # default (PRINTESS_2_USES_PRINTER_STEPS) applies otherwise
+            if enabled == self.config.profiles[profile_id].use_printer_steps:
+                saved.pop(profile_id, None)
+            else:
+                saved[profile_id] = enabled
+            self.settings.save_printer(printer.model_copy(update={"use_printer_steps": saved}))
+        if self.profile.id == profile_id:
+            self.profile = updated
+            self._publish(PrinterProfileEvent(printer=updated))
+        self._publish_profiles()
+        if self.profile.id == profile_id and self.serial.is_connected:
+            await self._apply_steps_per_mm()
+        return updated
 
     # --- lab firmware heater channels -----------------------------------------------
 
@@ -453,13 +520,81 @@ class PrinterSession:
     def _publish_profiles(self) -> None:
         self._publish(PrinterProfilesEvent(selected=self.profile.id, profiles=list(self.profiles.values())))
 
-    async def _send_steps_per_mm(self) -> None:
-        """M92 for X, Y and every axis of the profile: EEPROM is disabled on
-        the board, so it is sent on every connect."""
+    # --- steps/mm ---------------------------------------------------------------
+
+    async def _apply_steps_per_mm(self, send: Send | None = None) -> None:
+        """On every (re)connect and change of profile: M92 for X, Y and every
+        axis of the profile (EEPROM is disabled on the board, so Marlin
+        keeps an M92 only until it is powered off), unless the profile uses
+        the printer's own steps/mm; then read them back. A failure is
+        warned about rather than raised: the printer is still usable."""
+        send = send or self.serial.send
+        profile = self.profile
+        if not profile.use_printer_steps:
+            for command in profile.steps_per_mm_commands:
+                try:
+                    reply = await send(command)
+                except SerialError as exc:
+                    self._warn(f"Couldn't set the steps/mm on the printer ({command}): {exc}")
+                    break
+                if any(line.lower().startswith("error") for line in reply.splitlines()):
+                    self._warn(f"The printer refused the steps/mm ({command}): {reply}")
+        await self._read_steps_per_mm(send)
+
+    async def read_steps_per_mm(self) -> StepsPerMmReport:
+        """Read the printer's steps/mm back now (Refresh on Setup) and
+        compare them with the profile's, warning on a mismatch."""
+        if self.worker.status == PrintStatus.PRINTING:
+            raise Conflict("Pause the print first")
+        self._require_connection()
+        return await self._read_steps_per_mm()
+
+    async def _read_steps_per_mm(self, send: Send | None = None) -> StepsPerMmReport:
+        send = send or self.serial.send
         try:
-            await self.serial.send(self.profile.steps_per_mm_command)
-        except SerialError:
-            pass  # non-fatal — printer still usable
+            reply = await send(READ_COMMAND)
+        except SerialError as exc:
+            logger.warning("Couldn't read the steps/mm back: %s", exc)
+            report = self._steps_report(None, f"Couldn't read the steps/mm from the printer: {exc}")
+        else:
+            report = self._report_from_reply(reply)
+        self._set_steps_report(report)
+        return report
+
+    def _report_from_reply(self, reply: str) -> StepsPerMmReport:
+        reported = parse_steps_per_mm(reply)
+        if reported is None:
+            logger.info("The printer didn't report its steps/mm: %r", reply)
+            return self._steps_report(None, "The printer didn't report its steps/mm (no M92 in its reply)")
+        return self._steps_report(reported)
+
+    def _steps_report(self, reported: dict[str, float] | None, error: str | None = None) -> StepsPerMmReport:
+        profile = self.profile
+        expected = profile.expected_steps_per_mm
+        found = mismatches(expected, reported) if reported is not None else []
+        return StepsPerMmReport(
+            profile=profile.id,
+            use_printer_steps=profile.use_printer_steps,
+            expected=expected,
+            reported=reported,
+            mismatches=[
+                StepsPerMmMismatch(axis=m.axis, reported=m.reported, expected=m.expected) for m in found
+            ],
+            read_at=datetime.now(timezone.utc).isoformat(),
+            error=error,
+        )
+
+    def _set_steps_report(self, report: StepsPerMmReport | None) -> None:
+        """Keep and publish `report`, warning (in the app and the log) if
+        the printer's values differ from the profile's."""
+        self.steps_report = report
+        self._publish(StepsPerMmEvent(report=report))
+        if report is not None and report.mismatches:
+            self._warn(steps_mismatch_message(self.profile, report))
+
+    def _warn(self, message: str) -> None:
+        logger.warning(message)
+        self._publish(WarningEvent(message=message))
 
     # --- connection -----------------------------------------------------------
 
@@ -473,9 +608,9 @@ class PrinterSession:
         self._refuse_during_print()
         await self.serial.connect(port, self.config.baud_rate)
         self.worker.invalidate_checkpoint("The printer was reconnected")
-        await self._send_steps_per_mm()
         # on_event() resets the calibration
         self._publish(PrinterEvent(connected=True, port=port))
+        await self._apply_steps_per_mm()
 
     async def disconnect(self) -> None:
         self._refuse_during_print()
@@ -492,6 +627,8 @@ class PrinterSession:
         if not event["connected"]:
             # Stops a running print for good (the board may reset on reconnect).
             self.worker.connection_lost()
+            if self.steps_report is not None:
+                self._set_steps_report(None)
         # Opening or losing the port may reset the board, losing the G92 zero.
         self.reset_calibration()
 
@@ -680,7 +817,15 @@ class PrinterSession:
         if reason:
             self.worker.invalidate_checkpoint(reason)
         self.worker.manual_command()
-        return await self.serial.send(line)
+        reply = await self.serial.send(line)
+        words = parse_words(line)
+        if words and words[0] == ("M", 92):
+            # The console's own M92: check what the printer uses now
+            if len(words) > 1:
+                await self._read_steps_per_mm()
+            else:
+                self._set_steps_report(self._report_from_reply(reply))
+        return reply
 
     async def set_temperature_target(
         self, sensor: str, target: float, direction: HeaterMode | None = None
@@ -1048,6 +1193,23 @@ class PrinterSession:
         except BaseException:
             self.history.resume_failed()
             raise
+
+
+def steps_mismatch_message(profile: PrinterProfile, report: StepsPerMmReport) -> str:
+    """ "Steps/mm on the printer don't match the profile: U 800 (expected
+    3200). ..." and what to do about it."""
+    found = describe([Mismatch(m.axis, m.reported, m.expected) for m in report.mismatches])
+    message = f"Steps/mm on the printer don't match the profile: {found}."
+    if profile.use_printer_steps:
+        return (
+            f"{message} The {profile.name} uses the printer's own steps/mm, so Octaris doesn't send "
+            "M92: power-cycle the printer to get its built-in values back, or turn off "
+            '"Use the printer\'s own steps/mm" in Edit setup.'
+        )
+    return (
+        f"{message} Octaris sent the {profile.name}'s steps/mm (M92), but the printer reports other "
+        "values: check them before printing."
+    )
 
 
 def check_feed(what: str, feed_rate: float) -> None:

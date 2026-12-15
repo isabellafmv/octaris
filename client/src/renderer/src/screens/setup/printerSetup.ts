@@ -2,7 +2,7 @@
 // and offset, checked as the backend checks them (backend/printer.py), so
 // nothing invalid is ever sent, the bed limits and the steps/mm. Pure, for
 // the tests.
-import type { CustomProfileRequest, PrinterProfile } from '../../types'
+import type { CustomProfileRequest, PrinterProfile, StepsPerMmReport } from '../../types'
 
 // The letters a syringe's height motor or plunger can have: Marlin's axis
 // names except X/Y (the stage) and E (the slicer's extruder), and D (the
@@ -171,6 +171,47 @@ export function validateSteps(text: string): string | undefined {
   if (Number.isNaN(steps)) return 'Enter a number'
   if (steps <= 0) return 'Steps per mm must be above 0'
   return undefined
+}
+
+// --- steps/mm on the printer ----------------------------------------------------
+
+// One axis of the read-back: what the printer reports (null: not reported)
+// against what the profile expects
+export interface StepsRow {
+  axis: string
+  reported: number | null
+  expected: number
+  mismatch: boolean
+}
+
+// The profile's axes, X/Y first, as the read-back reports them. Empty when
+// nothing was reported.
+export function stepsRows(report: StepsPerMmReport | null): StepsRow[] {
+  if (!report?.reported) return []
+  const reported = report.reported
+  const wrong = new Set(report.mismatches.map((m) => m.axis))
+  return Object.entries(report.expected).map(([axis, expected]) => ({
+    axis,
+    reported: reported[axis] ?? null,
+    expected,
+    mismatch: wrong.has(axis)
+  }))
+}
+
+// A steps/mm value as the backend writes it: 3200, 3200.5
+export function formatSteps(value: number): string {
+  return String(Math.round(value * 1000) / 1000)
+}
+
+// The line under the values: not connected, why nothing was reported,
+// or whether they match
+export function stepsStatus(report: StepsPerMmReport | null, connected: boolean): string {
+  if (!connected) return 'Connect the printer to read its steps/mm.'
+  if (!report) return 'Not read yet.'
+  if (report.error) return report.error
+  if (report.mismatches.length === 0) return 'They match the profile.'
+  const axes = report.mismatches.map((m) => m.axis).join(', ')
+  return `Not what the profile expects: ${axes}.`
 }
 
 // --- the request --------------------------------------------------------------

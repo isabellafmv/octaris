@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import type { PrinterProfile } from '../../types'
+import type { PrinterProfile, StepsPerMmReport } from '../../types'
 import {
   bedDraftFrom,
   canAdd,
   draftsFrom,
+  formatSteps,
   freeLetters,
+  stepsRows,
+  stepsStatus,
   isChanged,
   isValid,
   newDraft,
@@ -232,5 +235,46 @@ describe('the steps per mm', () => {
     )
     expect(isChanged(draftsFrom(PRINTESS_1), false, PRINTESS_1, bed, '800')).toBe(false)
     expect(isChanged(draftsFrom(PRINTESS_1), false, PRINTESS_1, bed, '1600')).toBe(true)
+  })
+})
+
+describe('the steps per mm on the printer', () => {
+  const report = (overrides: Partial<StepsPerMmReport> = {}): StepsPerMmReport => ({
+    profile: 'printess-2',
+    use_printer_steps: true,
+    expected: { X: 3200, Y: 3200, U: 3200, D: 3200 },
+    reported: { X: 3200, Y: 3200, U: 800, Z: 3200 },
+    mismatches: [
+      { axis: 'U', reported: 800, expected: 3200 },
+      { axis: 'D', reported: null, expected: 3200 }
+    ],
+    read_at: '2026-12-13T10:00:00+00:00',
+    error: null,
+    ...overrides
+  })
+
+  it("lists the profile's axes, marking the ones that differ", () => {
+    expect(stepsRows(report())).toEqual([
+      { axis: 'X', reported: 3200, expected: 3200, mismatch: false },
+      { axis: 'Y', reported: 3200, expected: 3200, mismatch: false },
+      { axis: 'U', reported: 800, expected: 3200, mismatch: true },
+      { axis: 'D', reported: null, expected: 3200, mismatch: true }
+    ])
+    expect(stepsRows(null)).toEqual([])
+    expect(stepsRows(report({ reported: null, mismatches: [] }))).toEqual([])
+  })
+
+  it('says whether they match', () => {
+    expect(stepsStatus(report(), false)).toBe('Connect the printer to read its steps/mm.')
+    expect(stepsStatus(null, true)).toBe('Not read yet.')
+    expect(stepsStatus(report(), true)).toBe('Not what the profile expects: U, D.')
+    expect(stepsStatus(report({ mismatches: [] }), true)).toBe('They match the profile.')
+    const silent = report({ reported: null, mismatches: [], error: "The printer didn't report" })
+    expect(stepsStatus(silent, true)).toBe("The printer didn't report")
+  })
+
+  it('formats values as the backend does', () => {
+    expect(formatSteps(3200)).toBe('3200')
+    expect(formatSteps(1600.5)).toBe('1600.5')
   })
 })

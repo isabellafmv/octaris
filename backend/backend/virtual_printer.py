@@ -31,7 +31,16 @@ profile's). A move, G92 or M92 on another nozzle axis letter (see
 printer.NOZZLE_AXIS_LETTERS) adds that axis at 0, as if the firmware had
 been built with it: the M92 Octaris sends on connect and on a change of
 printer profile names every axis the profile has, so the virtual printer
-always has the active profile's axes, and M114 reports them all.
+always has the active profile's axes, and M114 reports them all. In dev
+mode it starts with the axes of the profile selected in the app (a profile
+that uses the printer's own steps/mm gets no M92).
+
+Steps/mm start at `steps_per_mm` for every axis (compiled in; EEPROM is
+disabled). An M92 changes them until power_off(), which a disconnect does;
+a bare M92 reports them as Marlin does ("echo:  M92 X3200.00 Y3200.00 ..."),
+and so does M503 among its settings. In dev mode they start at 3200
+(OCTARIS_VIRTUAL_PRINTER_STEPS sets another value), and a port lost and
+reopened by itself keeps them, like a board still powered on.
 
 M410 is handled like Marlin's EMERGENCY_PARSER does: motion stops the moment
 it arrives, the planned moves are dropped, and the position is wherever the
@@ -103,15 +112,49 @@ def open_virtual() -> VirtualPrinter:
     from backend.settings import SettingsStore
 
     speed = float(os.environ.get("OCTARIS_VIRTUAL_PRINTER_SPEED", "1"))
-    options: dict[str, Any] = {"speed": speed, "ok_delay_s": 0.002, **DEV_OPTIONS}
-    chosen = SettingsStore().current.temperature_protocol
-    protocol = options.setdefault("protocol", chosen or load_config().temperature.protocol)
+    steps = float(os.environ.get("OCTARIS_VIRTUAL_PRINTER_STEPS", str(DEV_STEPS_PER_MM)))
+    options: dict[str, Any] = {"speed": speed, "ok_delay_s": 0.002, "steps_per_mm": steps, **DEV_OPTIONS}
+    store = SettingsStore()
+    config = load_config()
+    chosen = store.current.temperature_protocol
+    protocol = options.setdefault("protocol", chosen or config.temperature.protocol)
     options.setdefault("sensors", PRINTESS_SENSORS if protocol == "printess" else DEV_SENSORS)
-    return VirtualPrinter(**options)
+    options.setdefault("axes", _selected_axes(config, store))
+    printer = VirtualPrinter(**options)
+    # Powered on still: it keeps the steps/mm it had when the port closed
+    printer.keep_powered = True
+    if _powered_steps is not None:
+        printer.restore_steps_per_mm(_powered_steps)
+    return printer
+
+
+def _selected_axes(config: Any, store: Any) -> tuple[str, ...]:
+    """The axes of the profile selected in the app: the firmware it was
+    built for (it adds others as they are used)."""
+    from pydantic import ValidationError
+
+    from backend.printer import CUSTOM_PROFILE_ID, PrinterProfile
+
+    selected, custom = store.printer.selected, store.printer.custom
+    if selected == CUSTOM_PROFILE_ID and custom is not None:
+        try:
+            return PrinterProfile.model_validate({**custom, "id": CUSTOM_PROFILE_ID}).axes.all
+        except ValidationError:
+            pass
+    profile = config.profiles.get(selected or "", config.profile)
+    return tuple(profile.axes.all)
 
 
 # Overrides for the printer open_virtual() makes (the tests use this)
 DEV_OPTIONS: dict[str, Any] = {}
+# Dev mode: the steps/mm "compiled into" the virtual printer, for every axis
+# (the Printess 2.0's, which the lab expects its firmware to have).
+# OCTARIS_VIRTUAL_PRINTER_STEPS sets another, e.g. 800.
+DEV_STEPS_PER_MM = 3200.0
+# Dev mode: the steps/mm of a virtual printer whose port closed without a
+# disconnect, as the RAM of a board still powered on; None once powered off
+# (disconnected), when the next one starts from its compiled-in values.
+_powered_steps: dict[str, float] | None = None
 
 
 def _matches(match: Match, raw: str) -> bool:
@@ -184,8 +227,16 @@ class VirtualPrinter:
         emergency_parser: bool = True,
         protocol: str = "marlin",
         axes: Iterable[str] | None = None,
+        steps_per_mm: float = 80.0,
     ):
         self.is_open = True
+        # Steps/mm of every axis at power-on, as compiled into the firmware
+        # (EEPROM disabled): an M92 changes them until power_off()
+        self.compiled_steps_per_mm = steps_per_mm
+        # Dev mode (open_virtual): closing the port keeps the steps/mm for
+        # the next one, as a board still powered on would
+        self.keep_powered = False
+        self._powered_off = False
         # X, Y and the nozzles' axes; more are added as they are used
         self.axes = list(dict.fromkeys(["X", "Y", *(default_axes().all if axes is None else axes)]))
         # How many moves the planner buffers; a G0/G1 arriving when it's full
@@ -219,7 +270,7 @@ class VirtualPrinter:
         self.position = {axis: 0.0 for axis in self.axes}
         self.relative = False
         self.feed = 1000.0  # mm/min
-        self.steps_per_mm = {axis: 80.0 for axis in self.axes}
+        self.steps_per_mm = dict.fromkeys(self.axes, steps_per_mm)
         # (actual, target) per heater, starting at ambient; a target of 0 is
         # off. No sensors: nothing is reported at all.
         self._ambient = dict(DEFAULT_SENSORS if sensors is None else sensors)
@@ -262,8 +313,30 @@ class VirtualPrinter:
         self.is_open = True
 
     def close(self) -> None:
+        global _powered_steps
+        if self.keep_powered and not self._powered_off:
+            _powered_steps = dict(self.steps_per_mm)
         self.is_open = False
         self._stop.set()
+
+    def power_off(self) -> None:
+        """Switched off (a disconnect): the steps/mm go back to the
+        compiled-in values, and a dev-mode printer opened next starts from
+        them too."""
+        global _powered_steps
+        self._powered_off = True
+        _powered_steps = None
+        self.steps_per_mm = dict.fromkeys(self.axes, self.compiled_steps_per_mm)
+
+    def restore_steps_per_mm(self, steps: dict[str, float]) -> None:
+        """Take over the steps/mm of a board still powered on (its axes too)."""
+        self._add_axes(steps)
+        self.steps_per_mm.update(steps)
+
+    def steps_per_mm_lines(self) -> list[str]:
+        """The reply to a bare M92 (and part of M503's), in Marlin's format."""
+        values = " ".join(f"{axis}{self.steps_per_mm[axis]:.2f}" for axis in self.axes)
+        return ["echo:; Steps per unit:", f"echo:  M92 {values}"]
 
     def write(self, data: bytes) -> int:
         for raw in data.decode().splitlines():
@@ -335,7 +408,7 @@ class VirtualPrinter:
             for axis in new:
                 self.axes.append(axis)
                 self.position[axis] = self._offset[axis] = self._idle[axis] = 0.0
-                self.steps_per_mm[axis] = 80.0
+                self.steps_per_mm[axis] = self.compiled_steps_per_mm
                 for move in self._moves:
                     move.start[axis] = move.end[axis] = 0.0
 
@@ -528,9 +601,20 @@ class VirtualPrinter:
                         self._offset[axis] = params[axis] - machine
                         self.position[axis] = params[axis]
         elif code == "M92":
+            if not params:
+                return [*self.steps_per_mm_lines(), "ok"]
             for axis in self.axes:
                 if axis in params:
                     self.steps_per_mm[axis] = params[axis]
+        elif code == "M503":
+            return [
+                "echo:; Linear Units:",
+                "echo:  G21 ; (mm)",
+                *self.steps_per_mm_lines(),
+                "echo:; Maximum feedrates (units/s):",
+                "echo:  M203 " + " ".join(f"{axis}50.00" for axis in self.axes),
+                "ok",
+            ]
         elif code == "M104" and self.protocol == "printess":
             return self._channel_target(words)
         elif code in ("M104", "M109", "M140", "M190", "M141"):

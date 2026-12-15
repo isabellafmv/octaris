@@ -54,6 +54,8 @@ The **Temperature** screen then shows each heater's temperature, target and stat
 
 Choose **Custom (set up…)** in the Printer dropdown, or **Edit setup** on the Setup screen. For each syringe, enter its name, height axis, plunger axis and its offset from the first syringe. Below that, set the bed limits and the steps per mm, then click **Save**. Octaris remembers the setup, and you can switch between it and the built-in printers at any time.
 
+Under *Edit setup*, **On the printer** shows the steps per mm the printer is using (**Refresh** reads them again). Octaris warns if they don't match the profile. With **Use the printer's own steps/mm** ticked, Octaris never changes them.
+
 ## Troubleshooting
 
 - **The printer isn't listed**: check the USB cable and that the printer is switched on, then reopen the port list.
