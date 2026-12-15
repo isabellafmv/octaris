@@ -121,7 +121,7 @@ async def test_full_print_lifecycle(client, dev_mode, data_dir):
     assert resp.status_code == 409
     assert resp.json()["detail"] == "Pause the print first"
 
-    resp = await client.post("/gcode/send", json={"line": "G28"})
+    resp = await client.post("/gcode/send", json={"line": "G1 X5"})
     assert resp.status_code == 409
     assert resp.json()["detail"] == "Pause the print first"
 

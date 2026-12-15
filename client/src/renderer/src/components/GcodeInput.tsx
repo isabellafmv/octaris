@@ -9,8 +9,6 @@ interface GcodeInputProps {
 }
 
 const QUICK_COMMANDS = [
-  { label: 'Home All', gcode: 'G28' },
-  { label: 'Home XY', gcode: 'G28 X0 Y0' },
   { label: 'Position', gcode: 'M114' },
   { label: 'Settings', gcode: 'M503' },
   { label: 'Relative', gcode: 'G91' },
@@ -169,7 +167,7 @@ export function GcodeInput({ disabled, printing = false }: GcodeInputProps): Rea
             value={input}
             onChange={(e) => setInput(e.target.value.toUpperCase())}
             onKeyDown={handleKeyDown}
-            placeholder="e.g. G28, M114, G1 X10 F200"
+            placeholder="e.g. M114, G1 X10 F200"
             autoFocus
             // Read-only, not disabled, while a command is out: a disabled
             // input loses the focus, and the cursor has to stay here

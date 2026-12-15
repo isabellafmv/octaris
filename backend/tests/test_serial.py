@@ -31,7 +31,7 @@ async def test_connect_disconnect():
 async def test_send_line_when_disconnected():
     manager = SerialManager()
     with pytest.raises(SerialError, match="Not connected"):
-        await manager.send("G28")
+        await manager.send("G1 X5")
 
 
 async def test_ports_endpoint(client):
