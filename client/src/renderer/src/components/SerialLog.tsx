@@ -95,7 +95,15 @@ export function SerialLog({ entries, onClear }: SerialLogProps): React.JSX.Eleme
               <span className={entry.direction === 'sent' ? 'text-primary' : 'text-warning'}>
                 {entry.direction === 'sent' ? '›' : '‹'}
               </span>
-              <span className={entry.direction === 'sent' ? 'text-primary' : 'text-text'}>
+              <span
+                className={
+                  entry.direction === 'sent'
+                    ? 'text-primary'
+                    : /^error/i.test(entry.content)
+                      ? 'text-danger'
+                      : 'text-text'
+                }
+              >
                 {entry.content}
               </span>
             </div>
