@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { usePrinter } from '../stores/printer'
 import { useSerialLog } from '../stores/serialLog'
 import { useTemperature } from '../stores/temperature'
+import { useUv } from '../stores/uv'
 import { NO_NOZZLES } from '../screens/setup/calibration'
 import type { NozzleCalibration, PrintStatus, StopInfo, WsEvent } from '../types'
 
@@ -84,6 +85,11 @@ export function useWebSocket(): PrintState & { resetPrintState: () => void } {
       if (data.type === 'snapshot') {
         usePrinter.getState().setProfile(data.printer)
         usePrinter.getState().setStepsReport(data.steps_per_mm ?? null)
+        useUv.getState().setState(data.uv ?? null)
+      }
+      if (data.type === 'uv') {
+        useUv.getState().setState(data)
+        return
       }
       if (data.type === 'steps_per_mm') {
         usePrinter.getState().setStepsReport(data.report)

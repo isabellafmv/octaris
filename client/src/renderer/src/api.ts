@@ -15,7 +15,9 @@ import type {
   StepsPerMmReport,
   TemperatureHistoryResponse,
   TemperatureStatus,
-  UploadResult
+  UploadResult,
+  UvResponse,
+  UvState
 } from './types'
 
 const BASE = 'http://127.0.0.1:8000'
@@ -258,6 +260,16 @@ export const api = {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings)
+    }),
+  // The UV light (Printess 2.0): its state, as every window shows it
+  getUv: () => json<UvState>('/uv'),
+  // On at `brightness` % (M355 S1 P<pwm>; without one, the last), or off
+  // (M355 S0). A brightness given is remembered. Allowed while printing.
+  setUv: (on: boolean, brightness?: number) =>
+    json<UvResponse>('/uv', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(brightness === undefined ? { on } : { on, brightness })
     }),
   getTemperature: () => json<TemperatureStatus>('/temperature'),
   // One M105, with or without temperature control on: the raw reply and the sensors in it

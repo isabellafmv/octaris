@@ -52,6 +52,12 @@ Temperature control is off by default, for printers without sensors. To use it, 
 
 The **Temperature** screen then shows each heater's temperature, target and status, with a chart and a CSV export. Set a target there, or switch a heater off. If a heater is off and has no reading, choose **Heat to** or **Cool to**.
 
+## UV light (Printess 2.0)
+
+If your Printess 2.0 has the UV module, select the Printess 2.0, click **Edit setup** and tick **Has UV light**. A **UV light** panel then appears on Setup (under Manual Navigation) and on the print screen: an **On/Off** switch and a **brightness** slider from 0 to 100 % (or type the value). Moving the slider while the light is on changes the brightness straight away; Octaris remembers the last brightness. **Take Over** has **On** and **Off** buttons. The light can be switched during a print.
+
+For safety, Octaris turns the UV light **off when you press Stop**, when you **disconnect**, and when you **quit** Octaris. It stays on when a print finishes normally. If the panel says the firmware doesn't support M355, the printer's firmware was built without the case light feature.
+
 ## Your own printer setup
 
 Choose **Custom (set up…)** in the Printer dropdown, or **Edit setup** on the Setup screen. For each syringe, enter its name, height axis, plunger axis and its offset from the first syringe. Below that, set the bed limits and the steps per mm, then click **Save**. Octaris remembers the setup, and you can switch between it and the built-in printers at any time.

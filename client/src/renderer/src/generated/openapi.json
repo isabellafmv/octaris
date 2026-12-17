@@ -1216,7 +1216,7 @@
       },
       "put": {
         "summary": "Put Settings",
-        "description": "Save the settings given (the others stay as they are); they apply\nat once and are kept across restarts. Turning temperature_sensors on or\noff starts or stops temperature monitoring right away, connected or\nnot. A new temperature_protocol forgets the readings and targets of the\nold one; 409 while a print waits for its temperatures.",
+        "description": "Save the settings given (the others stay as they are); they apply\nat once and are kept across restarts. Turning temperature_sensors on or\noff starts or stops temperature monitoring right away, connected or\nnot. A new temperature_protocol forgets the readings and targets of the\nold one; 409 while a print waits for its temperatures. uv_light (\"Has\nUV light\", by profile id) is refused (400) for a profile without one;\nticking it for the selected profile reads the light back (M355),\nunticking it turns a light that is on off (M355 S0).",
         "operationId": "put_settings_settings_put",
         "requestBody": {
           "content": {
@@ -1486,6 +1486,62 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrinterProfile"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/uv": {
+      "get": {
+        "summary": "Get Uv",
+        "description": "The UV light (Printess 2.0, M355) as far as Octaris knows it: whether\nit is available (the profile has one and \"Has UV light\" is ticked), on\nor off (null: unknown), its brightness in percent and PWM, and whether\nthe firmware supports M355. Sends nothing.",
+        "operationId": "get_uv_uv_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UvState"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Uv",
+        "description": "Turn the UV light on, at `brightness` percent (or the last one), with\nM355 S1 P<round(percent * 255 / 100)>, or off with M355 S0. A brightness\ngiven is remembered (settings.json). Allowed while printing: it goes\nout between two print lines. 400 if the profile has no UV light or\n\"Has UV light\" isn't ticked, the firmware doesn't support M355, or the\nprinter isn't connected.",
+        "operationId": "put_uv_uv_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UvRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UvResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2898,6 +2954,11 @@
             "default": false,
             "title": "Use Printer Steps",
             "type": "boolean"
+          },
+          "uv_light_available": {
+            "default": false,
+            "title": "Uv Light Available",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3328,6 +3389,21 @@
             },
             "title": "Gcode Needs Changes",
             "type": "object"
+          },
+          "uv_light": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "title": "Uv Light",
+            "type": "object"
+          },
+          "uv_brightness": {
+            "default": 100,
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Uv Brightness",
+            "type": "integer"
           }
         },
         "title": "Settings",
@@ -3440,6 +3516,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/StepsPerMmReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "uv": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UvState"
               },
               {
                 "type": "null"
@@ -3883,6 +3969,144 @@
         "title": "UsePrinterStepsRequest",
         "description": "Turn \"Use the printer's own steps/mm\" on or off for one profile."
       },
+      "UvRequest": {
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "title": "On"
+          },
+          "brightness": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 100.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brightness"
+          }
+        },
+        "type": "object",
+        "required": [
+          "on"
+        ],
+        "title": "UvRequest",
+        "description": "Turn the UV light on (at `brightness` percent, or the last one) or off."
+      },
+      "UvResponse": {
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "capable": {
+            "type": "boolean",
+            "title": "Capable"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "brightness": {
+            "type": "integer",
+            "title": "Brightness"
+          },
+          "pwm": {
+            "type": "integer",
+            "title": "Pwm"
+          },
+          "supported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported"
+          },
+          "command": {
+            "type": "string",
+            "title": "Command"
+          }
+        },
+        "type": "object",
+        "required": [
+          "available",
+          "capable",
+          "on",
+          "brightness",
+          "pwm",
+          "supported",
+          "command"
+        ],
+        "title": "UvResponse",
+        "description": "The UV light's state after a PUT /uv, and the M355 sent."
+      },
+      "UvState": {
+        "description": "The UV light (M355), as far as Octaris knows it.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "capable": {
+            "title": "Capable",
+            "type": "boolean"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "brightness": {
+            "title": "Brightness",
+            "type": "integer"
+          },
+          "pwm": {
+            "title": "Pwm",
+            "type": "integer"
+          },
+          "supported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported"
+          }
+        },
+        "required": [
+          "available",
+          "capable",
+          "on",
+          "brightness",
+          "pwm",
+          "supported"
+        ],
+        "title": "UvState",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -4258,6 +4482,21 @@
             "title": "Gcode Needs Changes",
             "type": "object"
           },
+          "uv_light": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "default": {},
+            "title": "Uv Light",
+            "type": "object"
+          },
+          "uv_brightness": {
+            "default": 100,
+            "maximum": 100,
+            "minimum": 0,
+            "title": "Uv Brightness",
+            "type": "integer"
+          },
           "type": {
             "const": "settings",
             "default": "settings",
@@ -4380,6 +4619,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/StepsPerMmReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "uv": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UvState"
               },
               {
                 "type": "null"
@@ -4727,6 +4977,66 @@
         "title": "TemperatureWaitSensor",
         "type": "object"
       },
+      "UvEvent": {
+        "description": "The UV light's state changed: an M355 went out (from the UV panel,\nTake Over or a print), was answered, or the profile or \"Has UV light\"\nchanged. Same body as GET /uv.",
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "capable": {
+            "title": "Capable",
+            "type": "boolean"
+          },
+          "on": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "On"
+          },
+          "brightness": {
+            "title": "Brightness",
+            "type": "integer"
+          },
+          "pwm": {
+            "title": "Pwm",
+            "type": "integer"
+          },
+          "supported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supported"
+          },
+          "type": {
+            "const": "uv",
+            "default": "uv",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "available",
+          "capable",
+          "on",
+          "brightness",
+          "pwm",
+          "supported"
+        ],
+        "title": "UvEvent",
+        "type": "object"
+      },
       "WarningEvent": {
         "description": "E.g. a syringe running low during a print.",
         "properties": {
@@ -4769,6 +5079,7 @@
             "temperature": "#/components/schemas/TemperatureEvent",
             "temperature_status": "#/components/schemas/TemperatureStatusEvent",
             "temperature_wait": "#/components/schemas/TemperatureWaitEvent",
+            "uv": "#/components/schemas/UvEvent",
             "warning": "#/components/schemas/WarningEvent"
           },
           "propertyName": "type"
@@ -4830,6 +5141,9 @@
           },
           {
             "$ref": "#/components/schemas/PrintResumedEvent"
+          },
+          {
+            "$ref": "#/components/schemas/UvEvent"
           }
         ]
       }

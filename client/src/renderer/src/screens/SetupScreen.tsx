@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ErrorBanner } from '../components/ErrorBanner'
+import { UvLightPanel } from '../components/UvLightPanel'
 import type { ErrorNotice } from '../printAnyway'
 import { useSelectedNozzles } from '../stores/printer'
 import type { NozzleCalibration, NozzleSpec, PrintStatus } from '../types'
@@ -115,6 +116,8 @@ export function SetupScreen({
             onCalibrated={handleCalibrated}
             onError={setError}
           />
+
+          <UvLightPanel printerConnected={printerConnected} onError={setError} />
 
           <TemperatureSection
             printerConnected={printerConnected}

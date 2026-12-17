@@ -55,11 +55,21 @@ def test_ws_sends_snapshot_right_after_connect():
             "temperature_channels": {},
             "last_port": None,
             "gcode_needs_changes": {},
+            "uv_light": {},
+            "uv_brightness": 100,
         },
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
         "firmware": None,
         "steps_per_mm": None,
+        "uv": {
+            "available": False,
+            "capable": False,
+            "on": None,
+            "brightness": 100,
+            "pwm": 255,
+            "supported": None,
+        },
     }
 
 
@@ -88,11 +98,21 @@ def test_status_endpoint_matches_snapshot_shape():
             "temperature_channels": {},
             "last_port": None,
             "gcode_needs_changes": {},
+            "uv_light": {},
+            "uv_brightness": 100,
         },
         "printer": PRINTESS_1.model_dump(),
         "nozzles": ["left"],
         "firmware": None,
         "steps_per_mm": None,
+        "uv": {
+            "available": False,
+            "capable": False,
+            "on": None,
+            "brightness": 100,
+            "pwm": 255,
+            "supported": None,
+        },
     }
 
 

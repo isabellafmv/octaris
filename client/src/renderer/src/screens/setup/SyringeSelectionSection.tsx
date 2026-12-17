@@ -3,6 +3,7 @@ import { api } from '../../api'
 import { SyringeSelector } from '../../components/SyringeSelector'
 import { usePrinter } from '../../stores/printer'
 import { usePrintSettings } from '../../stores/printSettings'
+import { useUv } from '../../stores/uv'
 import type { PrintStatus, PrinterProfile } from '../../types'
 import {
   BED_AXES,
@@ -320,12 +321,14 @@ function SetupEditor({
         printing={printing}
         onError={onError}
       />
+
+      {profile.uv_light_available && <HasUvLight profile={profile} onError={onError} />}
       <p className="text-[10px] text-center text-text-subtle max-w-sm">
         {printing
           ? 'Stop the print to change the printer setup.'
           : profile.id === CUSTOM_PROFILE_ID
             ? 'Saving resets the calibration and unloads the loaded print.'
-            : `Saving copies the ${profile.name} into the Custom profile and selects it. It resets the calibration and unloads the loaded print.`}
+            : `Saving copies the ${profile.name} into the Custom profile and selects it. It resets the calibration and unloads the loaded print.${profile.uv_light_available ? ' The Custom profile has no UV light.' : ''}`}
       </p>
 
       <div className="flex flex-wrap items-center justify-center gap-2">
@@ -583,6 +586,53 @@ function PrinterSteps({
         {stepsStatus(current, connected)}
       </p>
     </fieldset>
+  )
+}
+
+// "Has UV light", for a profile that can have one (the Printess 2.0): applied
+// at once (not on Save), kept in settings.json, and every window follows
+// (the settings and uv events). Ticked, the UV light panel shows.
+function HasUvLight({
+  profile,
+  onError
+}: {
+  profile: PrinterProfile
+  onError: (msg: string) => void
+}): React.JSX.Element {
+  // The box is the light's availability, which only this profile can give
+  const checked = useUv((s) => s.state?.available ?? false)
+  const [busy, setBusy] = useState(false)
+
+  const toggle = async (enabled: boolean): Promise<void> => {
+    setBusy(true)
+    try {
+      // The whole map is saved: keep the other profiles' ticks
+      const current = (await api.getSettings()).uv_light ?? {}
+      await api.saveSettings({ uv_light: { ...current, [profile.id]: enabled } })
+    } catch (e) {
+      onError(errorMessage(e, 'Could not change the UV light setting'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="flex flex-col items-center gap-1 max-w-sm">
+      <label className="flex items-center gap-1.5 text-xs text-text-secondary">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={busy}
+          onChange={(e) => toggle(e.target.checked)}
+        />
+        Has UV light
+      </label>
+      <p className="text-[10px] text-center text-text-subtle">
+        {checked
+          ? `Shows the UV light panel (M355). It turns off on Stop, Disconnect and quitting.`
+          : `Tick if this ${profile.name} has the UV module (driven by M355).`}
+      </p>
+    </div>
   )
 }
 

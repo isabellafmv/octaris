@@ -77,6 +77,13 @@ export type StepsPerMmReport = Schemas['StepsPerMmReport']
 export type StepsPerMmEvent = Schemas['StepsPerMmEvent']
 export type PrintEndEvent = Schemas['PrintEndEvent']
 export type PrintResumedEvent = Schemas['PrintResumedEvent']
+// The UV light (Printess 2.0, M355): available (profile has one and "Has UV
+// light" is ticked), on (null: unknown), brightness %, pwm, supported by the
+// firmware (false: "Unknown command"; null: not known yet)
+export type UvState = Schemas['UvState']
+export type UvEvent = Schemas['UvEvent']
+// PUT /uv: the state after it, and the M355 sent
+export type UvResponse = Schemas['UvResponse']
 export type WsEvent = Schemas['WsEvent']
 
 // null while the backend is still working out where the print stopped

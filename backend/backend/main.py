@@ -31,6 +31,7 @@ from backend.routers.serial import router as serial_router
 from backend.routers.settings import router as settings_router
 from backend.routers.temperature import router as temperature_router
 from backend.routers.upload import router as upload_router
+from backend.routers.uv import router as uv_router
 from backend.routers.ws import router as ws_router
 from backend.schemas import ErrorResponse, HealthResponse, WsEvent
 from backend.serial_manager import SerialError, SerialManager, SerialTimeout
@@ -112,9 +113,10 @@ async def lifespan(app: FastAPI):
     _limit_graceful_shutdown()
     yield
     await slicer.stop_slicing()
-    # Fails the command in flight: a print still running stops (see
-    # QueueWorker.close), and the temperature monitor stops too
-    await app.state.serial_manager.disconnect()
+    # Turns the UV light off, then closes the port, which fails the command
+    # in flight: a print still running stops (see QueueWorker.close), and
+    # the temperature monitor stops too
+    await app.state.session.shutdown()
     await app.state.queue_worker.close()
     await app.state.temperature.close()
     app.state.db.close()
@@ -149,6 +151,7 @@ app.include_router(history_router)
 app.include_router(temperature_router)
 app.include_router(settings_router)
 app.include_router(printer_router)
+app.include_router(uv_router)
 app.include_router(ws_router)
 
 # HTTP status for each error the session and the printer raise. A route
@@ -240,7 +243,8 @@ def request_exit(app: FastAPI) -> None:
 
 @app.post("/shutdown", include_in_schema=False)
 async def shutdown(request: Request, background: BackgroundTasks):
-    """Close the serial port, stop slicing, and exit once the reply is sent.
+    """Turn the UV light off, close the serial port, stop slicing, and exit
+    once the reply is sent.
 
     Electron calls this when it quits, on every platform (Windows has no
     SIGTERM to ask a process to stop). Not in the schema: the renderer
@@ -249,7 +253,8 @@ async def shutdown(request: Request, background: BackgroundTasks):
     logger.info("Shutdown requested")
     await slicer.stop_slicing()
     if request.app.state.serial_manager.is_connected:
-        await request.app.state.serial_manager.disconnect()
+        # The UV light off first (see uv_light.UV_AUTO_OFF)
+        await request.app.state.session.shutdown()
     background.add_task(request_exit, request.app)
     return {"status": "shutting down"}
 

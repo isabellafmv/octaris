@@ -84,6 +84,7 @@ from backend.schemas import (
     StepsPerMmEvent,
     StepsPerMmMismatch,
     StepsPerMmReport,
+    UvResponse,
     WarningEvent,
 )
 from backend.serial_manager import SerialError, SerialManager, firmware_name, reply_temperatures
@@ -91,6 +92,7 @@ from backend.settings import SettingsStore
 from backend.slicer import PrintSettings, slice_model
 from backend.steps_per_mm import READ_COMMAND, Mismatch, describe, mismatches, parse_steps_per_mm
 from backend.temperature import TargetError, TemperatureStore
+from backend.uv_light import UV_AUTO_OFF, UvLight
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +110,8 @@ MIN_JOG_FEED = 1.0
 MAX_JOG_FEED = 3000.0
 # How long to wait for the reply to M115 on connect (Marlin answers at once)
 FIRMWARE_TIMEOUT_S = 3.0
+# How long a shutdown waits for the UV light's M355 S0 (behind a print line, say)
+SHUTDOWN_UV_TIMEOUT_S = 5.0
 
 
 def zero_axes(nozzle: NozzleSpec) -> frozenset[str]:
@@ -250,6 +254,12 @@ class PrinterSession:
         self.history = history
         self.temperature = temperature
         self._bus_publish = publish
+        # The Printess 2.0's UV light (M355), followed from every M355 sent
+        self.uv = UvLight(self._send_uv, self._publish, settings.current.uv_brightness)
+        serial.set_on_command(self.uv.observe)
+        self.uv.configure(self.profile, settings.current.uv_light)
+        # Keeps the print-end UV off task referenced until it's done
+        self._background: set[asyncio.Task] = set()
         self.loaded: LoadedPrint | None = None
         # The axes zeroed with G92 since the printer was last (re)connected
         self.zeroed: set[str] = set()
@@ -284,7 +294,10 @@ class PrinterSession:
         if saved is None:
             return None
         try:
-            return PrinterProfile.model_validate({**saved, "id": CUSTOM_PROFILE_ID})
+            # Never with a UV light, whatever settings.json says (see custom_profile)
+            return PrinterProfile.model_validate(
+                {**saved, "id": CUSTOM_PROFILE_ID, "uv_light_available": False}
+            )
         except ValidationError as exc:
             logger.error("The Custom printer profile in settings.json isn't valid, ignored: %s", exc)
             return None
@@ -338,6 +351,7 @@ class PrinterSession:
             nozzles=list(self.selected_nozzles),
             firmware=self.firmware if self.serial.is_connected else None,
             steps_per_mm=self.steps_report,
+            uv=self.uv.state(),
         )
 
     # --- printer profile --------------------------------------------------------
@@ -455,6 +469,7 @@ class PrinterSession:
         elif self.steps_report is not None:
             # Read for another profile
             self._set_steps_report(None)
+        await self._apply_uv()
 
     async def set_use_printer_steps(self, profile_id: str, enabled: bool) -> PrinterProfile:
         """Turn "Use the printer's own steps/mm" on or off for a profile,
@@ -637,6 +652,8 @@ class PrinterSession:
         # on_event() resets the calibration
         self._publish(PrinterEvent(connected=True, port=port, firmware=self.firmware))
         await self._apply_steps_per_mm()
+        if self.uv.available:
+            await self.uv.read_back()
 
     async def _read_firmware(self) -> str | None:
         """The firmware's name and version from its reply to M115, so a
@@ -660,18 +677,36 @@ class PrinterSession:
             logger.exception("Couldn't save the last port")
 
     async def disconnect(self) -> None:
+        """Turn the UV light off (see uv_light.UV_AUTO_OFF), then close the
+        port. Raises Conflict during a print."""
         self._refuse_during_print()
+        if self.serial.is_connected:
+            await self.uv.auto_off("disconnect")
         await self.serial.disconnect()
         self.worker.invalidate_checkpoint("The printer disconnected")
         self._publish(PrinterEvent(connected=False, port=None))
 
+    async def shutdown(self) -> None:
+        """The backend is shutting down: turn the UV light off (see
+        uv_light.UV_AUTO_OFF), during a print too, then close the port."""
+        if self.serial.is_connected:
+            try:
+                await asyncio.wait_for(self.uv.auto_off("shutdown"), SHUTDOWN_UV_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                logger.warning("Couldn't turn the UV light off before shutting down: no reply")
+        await self.serial.disconnect()
+
     def on_event(self, event: dict[str, Any]) -> None:
         """Reacts to the printer connecting or disconnecting, however it
         happened: by connect()/disconnect(), or by the serial manager
-        losing or reopening the port by itself."""
+        losing or reopening the port by itself; and to a print's end."""
+        if event["type"] == "print_end":
+            self._on_print_end(event["reason"])
+            return
         if event["type"] != "printer":
             return
         if not event["connected"]:
+            self.uv.disconnected()
             self.firmware = None
             # Stops a running print for good (the board may reset on reconnect).
             self.worker.connection_lost()
@@ -679,6 +714,17 @@ class PrinterSession:
                 self._set_steps_report(None)
         # Opening or losing the port may reset the board, losing the G92 zero.
         self.reset_calibration()
+
+    def _on_print_end(self, reason: str) -> None:
+        """A print finished normally: the UV light goes off only if
+        "print_end" is in UV_AUTO_OFF (it isn't, as shipped)."""
+        if reason != "completed" or "print_end" not in UV_AUTO_OFF or not self.uv.available:
+            return
+        if not self.serial.is_connected:
+            return
+        task = asyncio.get_running_loop().create_task(self.uv.auto_off("print_end"))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
     def can_reconnect(self) -> bool:
         # Never reconnect automatically during a print; see on_event().
@@ -905,6 +951,67 @@ class PrinterSession:
         found = reply_temperatures(reply or "", self.temperature.config.protocol)
         return SensorTestResponse(reply=reply, sensors=self.temperature.test_readings(found))
 
+    # --- UV light -----------------------------------------------------------------
+
+    async def _send_uv(self, command: str, timeout_s: float) -> str:
+        return await self.serial.send(command, timeout_s=timeout_s)
+
+    async def set_uv(self, on: bool, brightness: float | None = None) -> UvResponse:
+        """Turn the UV light on (M355 S1 P<pwm>, at `brightness` percent or
+        the last one) or off (M355 S0). A brightness given is remembered
+        (the uv_brightness setting), also with off, which sends no P.
+
+        Allowed while printing, like a temperature target: M355 moves
+        nothing, and goes out between two print lines. Raises NotReady
+        unless the profile has a UV light with "Has UV light" ticked, the
+        firmware has M355 and the printer is connected."""
+        refusal = self.uv.refusal()
+        if refusal is not None:
+            raise NotReady(refusal)
+        self._require_connection()
+        command = await self.uv.set(on, brightness)
+        if self.uv.brightness != self.settings.current.uv_brightness:
+            settings = self.settings.current.model_copy(update={"uv_brightness": self.uv.brightness})
+            try:
+                self.settings.save(settings)
+            except OSError:
+                logger.exception("Couldn't save the UV light's brightness")
+                self.settings.current = settings
+            self._publish(SettingsEvent(**settings.model_dump()))
+        return UvResponse(**self.uv.state().model_dump(), command=command)
+
+    async def _apply_uv(self) -> None:
+        """Follow a change of profile or of "Has UV light": a UV light that
+        becomes available is read back (M355); one whose controls go away
+        while it is on is turned off first, as nothing could turn it off
+        later."""
+        was_on = self.uv.available and self.uv.on is not False and self.uv.supported is not False
+        if not self.uv.configure(self.profile, self.settings.current.uv_light):
+            return
+        if not self.serial.is_connected:
+            return
+        if self.uv.available:
+            await self.uv.read_back()
+        elif was_on:
+            try:
+                await self.uv.set(False)
+            except SerialError as exc:
+                self._warn(f"Couldn't turn the UV light off: {exc}")
+
+    def _checked_uv_light(self, uv_light: dict[str, bool]) -> dict[str, bool]:
+        """A new uv_light setting: only profiles with a UV light may have it
+        ticked; unticked entries are dropped. Raises NotReady otherwise."""
+        result = {}
+        for profile_id, enabled in uv_light.items():
+            if not enabled:
+                continue
+            profile = self.profiles.get(profile_id)
+            if profile is None or not profile.uv_light_available:
+                name = profile.name if profile is not None else repr(profile_id)
+                raise NotReady(f"The {name} can't have a UV light: only the Printess 2.0 can")
+            result[profile_id] = True
+        return result
+
     def retry_temperature(self) -> None:
         """Start temperature monitoring again after polling paused."""
         if not self.settings.current.temperature_sensors:
@@ -914,16 +1021,21 @@ class PrinterSession:
 
     # --- settings -----------------------------------------------------------------
 
-    def update_settings(self, changes: Settings) -> Settings:
+    async def update_settings(self, changes: Settings) -> Settings:
         """Save the settings given in `changes` (the others stay as they
-        are) and apply them at once (no reconnect needed).
+        are) and apply them at once (no reconnect needed). Ticking "Has UV
+        light" (uv_light) for the selected profile reads the light back
+        (M355); unticking it turns a light that is on off.
 
-        Raises Conflict for a change of heater protocol while a print waits
+        Raises NotReady for uv_light ticked for a profile without a UV
+        light, Conflict for a change of heater protocol while a print waits
         for its temperatures, and OSError if they can't be saved."""
         old = self.settings.current
         settings = old.model_copy(update={name: getattr(changes, name) for name in changes.model_fields_set})
         if "temperature_channels" in changes.model_fields_set:
             settings.temperature_channels = self._checked_channel_uses(changes.temperature_channels)
+        if "uv_light" in changes.model_fields_set:
+            settings.uv_light = self._checked_uv_light(changes.uv_light)
         protocol = settings.temperature_protocol or self.config.temperature.protocol
         protocol_changed = protocol != self.temperature.config.protocol
         if protocol_changed and self.worker.waiting_for_temperature:
@@ -938,6 +1050,9 @@ class PrinterSession:
         if settings.temperature_channels != old.temperature_channels:
             self._apply_channel_uses()
         self._publish(SettingsEvent(**settings.model_dump()))
+        if settings.uv_brightness != old.uv_brightness:
+            self.uv.remember(settings.uv_brightness)
+        await self._apply_uv()
         return settings
 
     def serial_log(self, limit: int) -> list[dict[str, Any]]:
@@ -1373,8 +1488,12 @@ class PrinterSession:
         return worker.lines_total
 
     async def stop(self) -> tuple[bool, str | None]:
-        """Stop any print; returns whether it can be resumed, and if not, why."""
+        """Stop any print (M410), then turn the UV light off (see
+        uv_light.UV_AUTO_OFF); returns whether it can be resumed, and if
+        not, why."""
         await self.worker.estop()
+        if self.serial.is_connected:
+            await self.uv.auto_off("stop")
         return self.worker.resumable, self.worker.stop_reason
 
     def pause(self) -> None:

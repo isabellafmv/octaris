@@ -583,7 +583,10 @@ export interface paths {
          *     at once and are kept across restarts. Turning temperature_sensors on or
          *     off starts or stops temperature monitoring right away, connected or
          *     not. A new temperature_protocol forgets the readings and targets of the
-         *     old one; 409 while a print waits for its temperatures.
+         *     old one; 409 while a print waits for its temperatures. uv_light ("Has
+         *     UV light", by profile id) is refused (400) for a profile without one;
+         *     ticking it for the selected profile reads the light back (M355),
+         *     unticking it turns a light that is on off (M355 S0).
          */
         put: operations["put_settings_settings_put"];
         post?: never;
@@ -740,6 +743,38 @@ export interface paths {
          *     during a print). Returns the Printess 1.0 profile.
          */
         delete: operations["reset_custom_profile_printer_custom_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/uv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Uv
+         * @description The UV light (Printess 2.0, M355) as far as Octaris knows it: whether
+         *     it is available (the profile has one and "Has UV light" is ticked), on
+         *     or off (null: unknown), its brightness in percent and PWM, and whether
+         *     the firmware supports M355. Sends nothing.
+         */
+        get: operations["get_uv_uv_get"];
+        /**
+         * Put Uv
+         * @description Turn the UV light on, at `brightness` percent (or the last one), with
+         *     M355 S1 P<round(percent * 255 / 100)>, or off with M355 S0. A brightness
+         *     given is remembered (settings.json). Allowed while printing: it goes
+         *     out between two print lines. 400 if the profile has no UV light or
+         *     "Has UV light" isn't ticked, the firmware doesn't support M355, or the
+         *     printer isn't connected.
+         */
+        put: operations["put_uv_uv_put"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1413,6 +1448,11 @@ export interface components {
              * @default false
              */
             use_printer_steps?: boolean;
+            /**
+             * Uv Light Available
+             * @default false
+             */
+            uv_light_available?: boolean;
         };
         /**
          * PrinterProfilesResponse
@@ -1579,6 +1619,18 @@ export interface components {
             gcode_needs_changes?: {
                 [key: string]: boolean;
             };
+            /**
+             * Uv Light
+             * @default {}
+             */
+            uv_light?: {
+                [key: string]: boolean;
+            };
+            /**
+             * Uv Brightness
+             * @default 100
+             */
+            uv_brightness?: number;
         };
         /**
          * Snapshot
@@ -1619,6 +1671,7 @@ export interface components {
             /** Firmware */
             firmware?: string | null;
             steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
+            uv?: components["schemas"]["UvState"] | null;
         };
         /** StepsPerMmMismatch */
         StepsPerMmMismatch: {
@@ -1790,6 +1843,54 @@ export interface components {
             profile: string;
             /** Enabled */
             enabled: boolean;
+        };
+        /**
+         * UvRequest
+         * @description Turn the UV light on (at `brightness` percent, or the last one) or off.
+         */
+        UvRequest: {
+            /** On */
+            on: boolean;
+            /** Brightness */
+            brightness?: number | null;
+        };
+        /**
+         * UvResponse
+         * @description The UV light's state after a PUT /uv, and the M355 sent.
+         */
+        UvResponse: {
+            /** Available */
+            available: boolean;
+            /** Capable */
+            capable: boolean;
+            /** On */
+            on: boolean | null;
+            /** Brightness */
+            brightness: number;
+            /** Pwm */
+            pwm: number;
+            /** Supported */
+            supported: boolean | null;
+            /** Command */
+            command: string;
+        };
+        /**
+         * UvState
+         * @description The UV light (M355), as far as Octaris knows it.
+         */
+        UvState: {
+            /** Available */
+            available: boolean;
+            /** Capable */
+            capable: boolean;
+            /** On */
+            on: boolean | null;
+            /** Brightness */
+            brightness: number;
+            /** Pwm */
+            pwm: number;
+            /** Supported */
+            supported: boolean | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -1981,6 +2082,18 @@ export interface components {
                 [key: string]: boolean;
             };
             /**
+             * Uv Light
+             * @default {}
+             */
+            uv_light?: {
+                [key: string]: boolean;
+            };
+            /**
+             * Uv Brightness
+             * @default 100
+             */
+            uv_brightness?: number;
+            /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
              */
@@ -2029,6 +2142,8 @@ export interface components {
             firmware?: string | null;
             /** @default null */
             steps_per_mm?: components["schemas"]["StepsPerMmReport"] | null;
+            /** @default null */
+            uv?: components["schemas"]["UvState"] | null;
             /**
              * @description discriminator enum property added by openapi-typescript
              * @enum {string}
@@ -2177,6 +2292,31 @@ export interface components {
             stable_s: number;
         };
         /**
+         * UvEvent
+         * @description The UV light's state changed: an M355 went out (from the UV panel,
+         *     Take Over or a print), was answered, or the profile or "Has UV light"
+         *     changed. Same body as GET /uv.
+         */
+        UvEvent: {
+            /** Available */
+            available: boolean;
+            /** Capable */
+            capable: boolean;
+            /** On */
+            on: boolean | null;
+            /** Brightness */
+            brightness: number;
+            /** Pwm */
+            pwm: number;
+            /** Supported */
+            supported: boolean | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "uv";
+        };
+        /**
          * WarningEvent
          * @description E.g. a syringe running low during a print.
          */
@@ -2189,7 +2329,7 @@ export interface components {
             /** Message */
             message: string;
         };
-        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["StepsPerMmEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"];
+        WsEvent: components["schemas"]["SnapshotEvent"] | components["schemas"]["StatusEvent"] | components["schemas"]["ProgressEvent"] | components["schemas"]["ExtrusionRateEvent"] | components["schemas"]["ErrorEvent"] | components["schemas"]["WarningEvent"] | components["schemas"]["StopEvent"] | components["schemas"]["SerialLogEvent"] | components["schemas"]["TemperatureEvent"] | components["schemas"]["TemperatureStatusEvent"] | components["schemas"]["TemperatureWaitEvent"] | components["schemas"]["SettingsEvent"] | components["schemas"]["PrinterEvent"] | components["schemas"]["CalibrationEvent"] | components["schemas"]["PrinterProfileEvent"] | components["schemas"]["PrinterProfilesEvent"] | components["schemas"]["StepsPerMmEvent"] | components["schemas"]["PrintEndEvent"] | components["schemas"]["PrintResumedEvent"] | components["schemas"]["UvEvent"];
     };
     responses: never;
     parameters: never;
@@ -3312,6 +3452,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrinterProfile"];
+                };
+            };
+        };
+    };
+    get_uv_uv_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UvState"];
+                };
+            };
+        };
+    };
+    put_uv_uv_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UvRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UvResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

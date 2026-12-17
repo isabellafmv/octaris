@@ -183,6 +183,10 @@ class PrinterProfile(BaseModel):
     # steps_per_mm). Off for the Printess 1.0, whose firmware relies on the
     # M92; see PRINTESS_2_USES_PRINTER_STEPS for the 2.0.
     use_printer_steps: bool = False
+    # The printer can have a UV light, driven by M355 (see uv_light): Edit
+    # setup then offers "Has UV light". Only the Printess 2.0's is True; the
+    # Custom profile never has one (see custom_profile).
+    uv_light_available: bool = False
 
     @model_validator(mode="after")
     def _check_nozzles(self) -> PrinterProfile:
@@ -276,6 +280,7 @@ PRINTESS_2: dict[str, Any] = {
     "nozzle_offset_measured": True,
     "steps_per_mm": 3200.0,
     "use_printer_steps": PRINTESS_2_USES_PRINTER_STEPS,
+    "uv_light_available": True,
 }
 
 BUILTIN_PROFILES: dict[str, dict[str, Any]] = {p["id"]: p for p in (PRINTESS_1, PRINTESS_2)}
@@ -355,7 +360,7 @@ def custom_profile(
     steps_per_mm: float | None = None,
     use_printer_steps: bool | None = None,
 ) -> PrinterProfile:
-    """The Custom profile: `base`'s build volume, with these nozzles, `bed`,
+    """The Custom profile (never with a UV light): `base`'s build volume, with these nozzles, `bed`,
     `steps_per_mm` and `use_printer_steps` (None: `base`'s). Raises
     pydantic.ValidationError for invalid nozzles, bed limits or steps/mm."""
     data = base.model_dump()
@@ -364,6 +369,9 @@ def custom_profile(
         name=CUSTOM_PROFILE_NAME,
         nozzles=[n.model_dump() if isinstance(n, BaseModel) else n for n in nozzles],
         nozzle_offset_measured=nozzle_offset_measured,
+        # Not copied from a Printess 2.0 base: the UV light is the built-in
+        # profile's alone
+        uv_light_available=False,
     )
     if bed is not None:
         data["bed"] = bed.model_dump() if isinstance(bed, BaseModel) else bed
