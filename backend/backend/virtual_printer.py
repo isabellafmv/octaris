@@ -42,6 +42,13 @@ and so does M503 among its settings. In dev mode they start at 3200
 (OCTARIS_VIRTUAL_PRINTER_STEPS sets another value), and a port lost and
 reopened by itself keeps them, like a board still powered on.
 
+It has a case light (the Printess 2.0's UV light), as Marlin's M355 with
+CASE_LIGHT_ENABLE: M355 S1 turns it on, S0 off, P<0-255> sets its
+brightness, and every M355 (a bare one too) is answered with its state,
+"echo:Case light: off" or "echo:Case light: <P>". With `case_light=False`
+(OCTARIS_VIRTUAL_PRINTER_NO_M355=1 in dev mode) it answers M355 with
+"echo:Unknown command", as a firmware built without it does.
+
 M410 is handled like Marlin's EMERGENCY_PARSER does: motion stops the moment
 it arrives, the planned moves are dropped, and the position is wherever the
 axes stopped. The line is then also queued like any other, so it gets its own
@@ -113,7 +120,10 @@ def open_virtual() -> VirtualPrinter:
 
     speed = float(os.environ.get("OCTARIS_VIRTUAL_PRINTER_SPEED", "1"))
     steps = float(os.environ.get("OCTARIS_VIRTUAL_PRINTER_STEPS", str(DEV_STEPS_PER_MM)))
-    options: dict[str, Any] = {"speed": speed, "ok_delay_s": 0.002, "steps_per_mm": steps, **DEV_OPTIONS}
+    options: dict[str, Any] = {"speed": speed, "ok_delay_s": 0.002, "steps_per_mm": steps}
+    if os.environ.get("OCTARIS_VIRTUAL_PRINTER_NO_M355") == "1":
+        options["case_light"] = False
+    options.update(DEV_OPTIONS)
     store = SettingsStore()
     config = load_config()
     chosen = store.current.temperature_protocol
@@ -228,6 +238,7 @@ class VirtualPrinter:
         protocol: str = "marlin",
         axes: Iterable[str] | None = None,
         steps_per_mm: float = 80.0,
+        case_light: bool = True,
     ):
         self.is_open = True
         # Steps/mm of every axis at power-on, as compiled into the firmware
@@ -262,6 +273,11 @@ class VirtualPrinter:
         self.emergency_parser = emergency_parser
         # "marlin", or "printess": the lab firmware's channel heaters
         self.protocol = protocol
+        # Built with CASE_LIGHT_ENABLE (M355); False: "Unknown command"
+        self.case_light = case_light
+        # The case light (UV light): on or off, and its PWM brightness
+        self.light_on = False
+        self.light_pwm = 255
 
         self.received: list[str] = []  # raw lines as they arrived
         self.executed: list[str] = []  # commands accepted and run, in order
@@ -327,6 +343,7 @@ class VirtualPrinter:
         self._powered_off = True
         _powered_steps = None
         self.steps_per_mm = dict.fromkeys(self.axes, self.compiled_steps_per_mm)
+        self.light_on = False
 
     def restore_steps_per_mm(self, steps: dict[str, float]) -> None:
         """Take over the steps/mm of a board still powered on (its axes too)."""
@@ -665,7 +682,21 @@ class VirtualPrinter:
             self._drain()
         elif code == "M410":
             self._quickstop()  # with the emergency parser, already stopped on arrival
+        elif code == "M355":
+            return self._case_light(params)
         return ["ok"]
+
+    def _case_light(self, params: dict[str, float]) -> list[str]:
+        """M355 [S0|S1] [P<0-255>], answered with the light's state as
+        Marlin does (or "Unknown command" without CASE_LIGHT_ENABLE)."""
+        if not self.case_light:
+            return ['echo:Unknown command: "M355"', "ok"]
+        if "P" in params:
+            self.light_pwm = max(0, min(255, int(params["P"])))
+        if "S" in params:
+            self.light_on = params["S"] != 0
+        state = str(self.light_pwm) if self.light_on else "off"
+        return [f"echo:Case light: {state}", "ok"]
 
     def _channel_target(self, words: list[str]) -> list[str]:
         """printess: M104 I<n> T<°C> H|C, or M104 I<n> D (off: Disabled)."""

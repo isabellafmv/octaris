@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { SerialLog } from '../components/SerialLog'
+import { UvQuickButtons } from '../components/UvLightPanel'
 import { GcodeInput } from '../components/GcodeInput'
 import { useSerialLog } from '../stores/serialLog'
 import type { PrintStatus } from '../types'
@@ -21,6 +23,7 @@ export function TakeOverScreen({
   // of an earlier session, and those a Clear removed.
   const entries = useSerialLog((s) => s.entries)
   const clear = useSerialLog((s) => s.clear)
+  const [uvError, setUvError] = useState<string | null>(null)
 
   return (
     <div className="flex flex-col h-full bg-surface text-text">
@@ -57,6 +60,19 @@ export function TakeOverScreen({
           <SerialLog entries={entries} onClear={clear} />
         </div>
         <div className="w-80 shrink-0 flex flex-col">
+          {/* Allowed during a print, unlike the console: M355 moves nothing */}
+          <UvQuickButtons
+            printerConnected={printerConnected}
+            onError={(message) => setUvError(message)}
+          />
+          {uvError && (
+            <p className="px-4 pt-1 text-[10px] text-danger">
+              {uvError}{' '}
+              <button onClick={() => setUvError(null)} className="font-semibold underline">
+                Dismiss
+              </button>
+            </p>
+          )}
           <GcodeInput disabled={!printerConnected} printing={printStatus === 'printing'} />
         </div>
       </div>

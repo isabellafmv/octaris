@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { ExtrusionSlider } from '../components/ExtrusionSlider'
 import { PrintOverlay } from '../components/PrintOverlay'
+import { UvLightPanel } from '../components/UvLightPanel'
 import { api } from '../api'
 import type { ErrorNotice } from '../printAnyway'
 import type { PrintStatus, StopInfo } from '../types'
@@ -112,7 +113,8 @@ export function PrintScreen({
   restartError,
   onClearRestartError,
   printError,
-  stopInfo
+  stopInfo,
+  printerConnected
 }: PrintScreenProps): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   // Show each new print error once (until dismissed)
@@ -227,6 +229,13 @@ export function PrintScreen({
             <span className="text-[10px] text-text-subtle">150%</span>
           </div>
         </div>
+
+        {/* UV light (Printess 2.0, when ticked in Edit setup) */}
+        <UvLightPanel
+          printerConnected={printerConnected}
+          onError={setError}
+          className="mx-7 mb-4 shrink-0"
+        />
 
         {/* Pause / Stop buttons */}
         <div className="flex gap-4 px-7 pb-4 shrink-0">

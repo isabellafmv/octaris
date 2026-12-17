@@ -18,8 +18,11 @@ async def put_settings(body: Settings, session: PrinterSession = Depends(get_ses
     at once and are kept across restarts. Turning temperature_sensors on or
     off starts or stops temperature monitoring right away, connected or
     not. A new temperature_protocol forgets the readings and targets of the
-    old one; 409 while a print waits for its temperatures."""
+    old one; 409 while a print waits for its temperatures. uv_light ("Has
+    UV light", by profile id) is refused (400) for a profile without one;
+    ticking it for the selected profile reads the light back (M355),
+    unticking it turns a light that is on off (M355 S0)."""
     try:
-        return session.update_settings(body)
+        return await session.update_settings(body)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Couldn't save the settings: {exc}") from exc

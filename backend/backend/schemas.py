@@ -163,6 +163,31 @@ class Settings(BaseModel):
     # type not chosen yet: .txt doesn't need changes (PrintessFlow files are
     # sent as uploaded), .gcode does.
     gcode_needs_changes: dict[GcodeKind, bool] = {}
+    # "Has UV light" (Edit setup), by printer profile id: only a profile
+    # with uv_light_available (the Printess 2.0) can have it ticked
+    uv_light: dict[str, bool] = {}
+    # The UV light's last brightness in percent, used by its On
+    uv_brightness: int = Field(default=100, ge=0, le=100)
+
+
+class UvState(BaseModel):
+    """The UV light (M355), as far as Octaris knows it."""
+
+    # The printer profile has a UV light and "Has UV light" is ticked: the
+    # UV panel shows, and its commands are allowed
+    available: bool
+    # The printer profile can have one (uv_light_available): Edit setup
+    # shows "Has UV light"
+    capable: bool
+    # On or off; None while unknown (not connected, or not read back yet)
+    on: bool | None
+    # The brightness in percent (0..100) and as M355's P (0..255): the
+    # last sent or reported, or the saved uv_brightness
+    brightness: int
+    pwm: int
+    # The firmware handles M355; False: it answered "Unknown command"
+    # (built without CASE_LIGHT_ENABLE); None: not known yet
+    supported: bool | None
 
 
 # Which of the profile's nozzles are zeroed (X/Y and the nozzle's own
@@ -224,6 +249,8 @@ class Snapshot(BaseModel):
     # The printer's steps/mm as last read back; None while not connected or
     # not read yet
     steps_per_mm: StepsPerMmReport | None = None
+    # The UV light (Printess 2.0)
+    uv: UvState | None = None
 
 
 # --- events -------------------------------------------------------------------------
@@ -363,6 +390,14 @@ class StepsPerMmEvent(Event):
     report: StepsPerMmReport | None
 
 
+class UvEvent(Event, UvState):
+    """The UV light's state changed: an M355 went out (from the UV panel,
+    Take Over or a print), was answered, or the profile or "Has UV light"
+    changed. Same body as GET /uv."""
+
+    type: Literal["uv"] = "uv"
+
+
 class PrintEndEvent(Event):
     """A print ended; resume_line is where a resumable stop halted."""
 
@@ -396,7 +431,8 @@ WsEvent = Annotated[
     | PrinterProfilesEvent
     | StepsPerMmEvent
     | PrintEndEvent
-    | PrintResumedEvent,
+    | PrintResumedEvent
+    | UvEvent,
     Field(discriminator="type"),
 ]
 
@@ -492,6 +528,19 @@ class UsePrinterStepsRequest(BaseModel):
 
     profile: str
     enabled: bool
+
+
+class UvRequest(BaseModel):
+    """Turn the UV light on (at `brightness` percent, or the last one) or off."""
+
+    on: bool
+    brightness: float | None = Field(default=None, ge=0, le=100)
+
+
+class UvResponse(UvState):
+    """The UV light's state after a PUT /uv, and the M355 sent."""
+
+    command: str
 
 
 class UploadResult(BaseModel):

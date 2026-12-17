@@ -409,6 +409,9 @@ class SerialManager:
         # before the command that reopened it goes out: gets a send for its
         # own lines (the session sends the steps/mm with it)
         self._on_reopen: Callable[[Callable[[str], Awaitable[str]]], Awaitable[None]] | None = None
+        # Called on the event loop with every line that went out and its
+        # reply, once answered (see set_on_command)
+        self._on_command: Callable[[str, str], None] | None = None
         # Where the printer was last commanded to go, from every line written
         # (G-code semantics via gcode_processor.step) and every M114 reply.
         # Axes are None while unknown.
@@ -582,6 +585,12 @@ class SerialManager:
         by connect()), before anything else is sent. It gets a send for its
         own lines: the send lock is already held."""
         self._on_reopen = handler
+
+    def set_on_command(self, handler: Callable[[str, str], None]) -> None:
+        """Have `handler(command, reply)` called for every line that was
+        sent and answered, whoever sent it (a print's lines too): the
+        session follows the UV light's M355 with it."""
+        self._on_command = handler
 
     async def _send_held(self, line: str) -> str:
         """send() for the reopen handler, which runs with _send_lock held."""
@@ -805,6 +814,11 @@ class SerialManager:
             with self._state_lock:
                 if self._pending is pending:
                     self._pending = None
+        if self._on_command is not None:
+            try:
+                self._on_command(command, reply)
+            except Exception:
+                logger.exception("The command handler failed on %r", command)
         if words and words[0].upper() == "M114":
             reported = parse_m114(reply, self._axes.all)
             if reported is not None:

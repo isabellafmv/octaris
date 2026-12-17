@@ -60,6 +60,8 @@ async def set_sensors(client, on: bool) -> None:
         "temperature_protocol": None,
         "temperature_channels": {},
         "gcode_needs_changes": {},
+        "uv_light": {},
+        "uv_brightness": 100,
     }
 
 
@@ -81,6 +83,8 @@ async def test_off_by_default_and_kept_across_restarts(client, data_dir):
         "temperature_channels": {},
         "last_port": None,
         "gcode_needs_changes": {},
+        "uv_light": {},
+        "uv_brightness": 100,
     }
     assert (await client.get("/status")).json()["settings"] == {
         "temperature_sensors": False,
@@ -88,6 +92,8 @@ async def test_off_by_default_and_kept_across_restarts(client, data_dir):
         "temperature_channels": {},
         "last_port": None,
         "gcode_needs_changes": {},
+        "uv_light": {},
+        "uv_brightness": 100,
     }
 
     await set_sensors(client, True)
@@ -105,6 +111,8 @@ async def test_off_by_default_and_kept_across_restarts(client, data_dir):
         "temperature_channels": {},
         "last_port": None,
         "gcode_needs_changes": {},
+        "uv_light": {},
+        "uv_brightness": 100,
     }
     assert monitor() == "idle"
 
@@ -129,6 +137,8 @@ async def test_change_is_published(client):
         "temperature_channels": {},
         "last_port": None,
         "gcode_needs_changes": {},
+        "uv_light": {},
+        "uv_brightness": 100,
     } in published
     status = [e for e in published if e["type"] == "temperature_status"][-1]
     assert (status["state"], status["monitor"]) == ("disconnected", "idle")

@@ -3,6 +3,13 @@ import type { SerialLogEntry } from '../types'
 
 export const MAX_LOG_ENTRIES = 200
 
+// The printer's "ok" ack of a command ("ok", or "ok N12 P15 B3" with
+// numbered lines and ADVANCED_OK). It comes after every command, so it is
+// left out of the log; errors, and any other reply, are kept.
+export function isAck(entry: SerialLogEntry): boolean {
+  return entry.direction === 'received' && /^ok\b/i.test(entry.content.trim())
+}
+
 interface SerialLogState {
   entries: SerialLogEntry[]
   append: (entry: SerialLogEntry) => void
@@ -18,6 +25,7 @@ export const useSerialLog = create<SerialLogState>()((set) => ({
   entries: [],
   append: (entry) =>
     set((s) => {
+      if (isAck(entry)) return s
       const updated = [...s.entries, entry]
       return {
         entries: updated.length > MAX_LOG_ENTRIES ? updated.slice(-MAX_LOG_ENTRIES) : updated
